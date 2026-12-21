@@ -1,6 +1,6 @@
 # 微信NewUI（io.github.yingxingyswx_design.wechatglass）
 
-给微信 8.0.79 / 8.0.81 换上 **Material 3 Express 界面**与**液态玻璃**：
+给微信 8.0.79 / 8.0.81 换上 **Material 3 Expressive 界面**与**液态玻璃**：
 通讯录 / 发现 / 我 三页完全自建，首页与聊天页是 GPU 实时模糊的玻璃。
 
 > 仅用于学习交流。修改微信界面存在**封号风险**，请自行评估、自行承担。
@@ -24,7 +24,7 @@
 
 ## 设计规范
 
-完整的 Material 3 Express 规范、颜色/排版/形状/动效 token、四个主页面的布局蓝图与
+完整的 Material 3 Expressive 规范、颜色/排版/形状/动效 token、四个主页面的布局蓝图与
 分轮验收标准见 [docs/M3E设计规范.md](docs/M3E设计规范.md)。
 
 ## 环境
