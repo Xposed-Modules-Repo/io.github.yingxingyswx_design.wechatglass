@@ -54,6 +54,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         hookNativeHomeFilter(cl);
         hookHomeBottomTab(cl);
         if (WECHAT.equals(processName)) {
+            AntiRevokeHook.install(cl);
             com.wechatglass.liquidtab.LiquidTabHook.install(cl);
         }
     }

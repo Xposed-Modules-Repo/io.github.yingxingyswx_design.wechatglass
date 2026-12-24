@@ -1,19 +1,20 @@
-# 微信NewUI 1.4.0 交接文档（HANDOFF）
+# 微信NewUI 1.4.3-pre 交接文档（HANDOFF）
 
-> 更新于 2026-12-24。当前已发布 **v1.4.0**；下一大版本目标为 **2.0.0**。
+> 更新于 2026-12-25。当前 **v1.4.3-pre 预发布**；下一大版本目标为 **2.0.0**。
 > 新窗口先读本文件、`VERSION.md`、`README.md`、`THIRD_PARTY_NOTICES.md`，再动代码。
 
 ## 0. 一句话现状
 
-微信 8.0.79 / 8.0.81 LSPosed 模块，**v1.4.0 已发布**。App 侧已接入 Miuix 0.9.5-rc06 和 Material Components 1.14.0：Miuix 模式的关于页、液态玻璃设置页已改成 Miuix Compose；Material 模式已换成 Material 3 Expressive 主题和动画控件。微信侧仍是原来的 8.0.79 / 8.0.81 实现，2.0.0 准备在微信侧做 Miuix 设计、自建消息列表、home / 通讯录 / 发现 / 我 页面重构和源码拆分。
+微信 8.0.79 / 8.0.81 LSPosed 模块，**v1.4.3-pre 预发布**。App 侧已接入 Miuix 0.9.5-rc06 和 Material Components 1.14.0：Miuix 模式的关于页、液态玻璃设置页已改成 Miuix Compose；Material 模式已换成 Material 3 Expressive 主题和动画控件。微信侧保留 8.0.79 / 8.0.81 兼容实现，并新增默认关闭的本地自建防撤回；2.0.0 准备继续做 Miuix 设计、自建消息列表、home / 通讯录 / 发现 / 我 页面重构和源码拆分。
 
 ## 1. 当前版本与仓库
 
-- versionCode：`140`
-- versionName：`1.4.0.release`
+- versionCode：`143`
+- versionName：`1.4.3-pre`
+- 发布形态：Pre-Release（可跳过更新）
 - 本地产物：
-  - `out/wechat-glass-1.4.0.apk`
-  - `out/wechat-glass-1.4.0-source.zip`
+  - `out/wechat-glass-1.4.3-pre.apk`
+  - `out/wechat-glass-1.4.3-pre-source.zip`
 - 项目许可证：**GPL-3.0**（2026-12-24 起；原 Apache-2.0），见 `LICENSE`
 - GitHub 所属人：`liHeng-kairu`
 - 仓库名保持不变：
@@ -29,14 +30,15 @@
   - `decompiled/docs/`：微信 UI / 顶栏 / 导航栏等分析文档
   - `decompiled/jadx/`：`device_*` 与 `jadx_*` 单类反编译文件
 
-### 1.4.0 Release 状态
+### 1.4.3-pre Release 状态
 
-- 个人原仓库：`v1.4.0`，APK + 源码包
-- 个人镜像仓库：`v1.4.0`，APK
-- Xposed 仓库：最新显示为 `140-1.4.0.release`，APK
+- 个人原仓库：`v1.4.3-pre`，APK + 源码包
+- 个人镜像仓库：`v1.4.3-pre`，APK
+- Xposed 仓库：`143-1.4.3-pre`，APK
   - 这是 Xposed 仓按 `versionCode-versionName` 规范生成的标签
-  - 1.4.0 的更新正文结尾带有 `此更新不可跳过`
-- **旧的 `1.3.14` Release 在三个仓库都保留，不要删除。**
+  - 发布形态为 **Pre-Release**，更新属性为 **可跳过更新**
+- 防撤回更新说明：`增加了防撤回功能，本地自建，未长时间测试确认几乎不封号`
+- **旧版 Release 在三个仓库都保留，不要删除。**
 
 ## 2. 三条硬规则（用户明确要求，不能绕过）
 
@@ -55,7 +57,7 @@
 
 补充限制：
 
-- 不要直接读写微信数据库；聊天记录在 Android 本地通常是加密的，导入导出文件也不是明文 SQLite。
+- 不要直接读写微信数据库；防撤回只通过微信原生消息 API 读取消息，并写入模块自建 SQLite 表；聊天记录在 Android 本地通常是加密的，导入导出文件也不是明文 SQLite。
 - 网络下载、依赖下载需要用户批准；开发依赖统一放在 `C:\dev-dependency`。
 - 每次 adb 操作前先 `adb devices`；设备掉线就停下报告，不要空等/重试。
 - 诊断优先看日志和对象状态，不要依赖图片识别。
@@ -98,6 +100,13 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
   - 聊天页玻璃、顶栏、底部面板、输入栏、状态栏、聊天页生命周期
 - `ChatBubbleStyler.java`（很大，约 130 KB）
   - 消息气泡、时间标签、表情/媒体样式
+- `AntiRevokeHook.java` / `AntiRevokeStore.java`
+  - 防撤回 Hook：只读 `j9.S3` 原始消息，写入模块自建 SQLite 表，不修改微信消息表
+  - 目标 Hook：`o61.u.d`（撤回消费）、`kr5.g.h`（消息行绑定）
+  - 适配 8.0.81：运行时字段是 `nr5.d.d` -> `us5.a.b`，不是 JADX 显示的 `f406478d` / `f508156b`
+  - 所有消息保留原气泡、整体透明度 50%，气泡外侧按接收方方向显示红色独立标签「（已撤回）」
+- `HookConfig.java` / `SettingsActivity.java`
+  - 配置键 `anti_revoke`，默认关闭；App「其他」页「启用防撤回」，开启前显示红色风险确认
 - `HomeConversationFilter.java`
   - 首页会话过滤、统一会话列表、分类模式
   - 同时支持两套 8.0.81 混淆结构：
@@ -142,6 +151,7 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
     - 其他
     - 关于（旧 `AboutPageView` fallback）
   - 统一会话列表在「其他」页，下面有“需要重启微信”
+  - 「其他」页新增「启用防撤回」，默认关闭，开启前显示红色风险警告
   - 消息气泡总开关关闭时，媒体/尾巴/玻璃/染色/描边/时间等子项不可开启
   - 已移除“操作”里的检查更新按钮
 - `MiuixGlassSettingsView.kt`
@@ -186,8 +196,8 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
 ## 6. 已知问题 / 注意点
 
 - Miuix 重构只是第一阶段，Material Design / 其他页和底部导航还未切 Miuix。
-- Xposed 仓的最新 1.4.0 Release 标签为 `140-1.4.0.release`，个人原 / 个人镜像为 `v1.4.0`。
-- 旧 `1.3.14` Release 三仓都保留，不要删。
+- Xposed 仓的最新 1.4.3-pre Release 标签为 `143-1.4.3-pre`，个人原 / 个人镜像为 `v1.4.3-pre`。
+- 旧版 Release 三仓都保留，不要删。
 - Miuix 模式目前是 Compose，Material 模式是 Java View；同一设置控件同时存在两套实现，后续需要统一/拆分。
 - `HomeGlassHook`、`ChatGlassHook`、`ChatBubbleStyler`、`SettingsActivity` 都是超大文件，2.0.0 必须拆。
 - 微信 8.0.81 有两套混淆结构，必须保持兼容：
@@ -199,7 +209,8 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
   - 群聊少量成员昵称可能被套上消息气泡
   - 底栏 AGSL 高光在软件采样路径会被安全跳过
   - 微信升级后混淆名/结构变化可能整体失效
-- 更新器目前根据 Release 标签中的数字解析版本；新 tag `v1.4.0` 会被解析为 `140`，和当前 versionCode 140 对齐。后续新版本需保持这个关系，或改更新器解析逻辑。
+- 更新器目前根据 Release 标签中的数字解析版本；`143-1.4.3-pre` 会被解析为 `143`，和当前 versionCode 143 对齐。预发布使用 GitHub Pre-Release，稳定版更新检查仍读取 `releases/latest`。
+- 防撤回为预览功能，未长时间测试确认几乎不封号；默认关闭，开启前必须确认红色警告。
 
 ## 6.1 微信 8.0.81 绘制结构与层级（重点）
 

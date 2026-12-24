@@ -49,6 +49,19 @@ public final class M3EDialog {
                 negative, onNegative, positiveIsError, dismissOnAction);
     }
 
+    /** Warning dialog whose body text is the Material error colour. */
+    public static Dialog showWarningMessage(Activity activity, CharSequence title,
+                                             CharSequence message,
+                                             String positive, Runnable onPositive,
+                                             String negative, Runnable onNegative) {
+        TextView body = new TextView(activity);
+        M3Type.apply(body, M3Type.BODY_MEDIUM);
+        body.setText(message);
+        body.setTextColor(M3Theme.colors(activity).error);
+        return show(activity, title, body, positive, onPositive, null, null,
+                negative, onNegative, true, true);
+    }
+
     public static Dialog show(final Activity activity, CharSequence title, View content,
                               String positive, final Runnable onPositive,
                               String neutral, final Runnable onNeutral,

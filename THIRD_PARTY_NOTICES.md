@@ -82,5 +82,7 @@ keep the Apache-2.0 attribution header. The full license is available at
 - License: GNU General Public License v3.0 (see [LICENSE](LICENSE))
 
 WeKit is acknowledged with thanks as a reference implementation for the
-message data layer, real-time message monitoring, and native message
-send/delete paths.
+message data layer, real-time message monitoring, native message send/delete
+paths, and the anti-revoke approach. The module's anti-revoke feature keeps
+the original message data in its own SQLite table and uses an independent red
+「（已撤回）」 label outside the message bubble.

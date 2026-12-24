@@ -63,6 +63,8 @@ public final class HookConfig {
     static final int DEFAULT_GLASS_WASH = 51;
     static final int DEFAULT_GLASS_SATURATION = 150;
     static final String KEY_UNIFIED_LIST = "unified_list";
+    /** Anti-revoke switch; default off, and it is a risk feature. */
+    static final String KEY_ANTI_REVOKE = "anti_revoke";
     static final int DEFAULT_SEED = 0xFF07C160;
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
@@ -119,6 +121,7 @@ public final class HookConfig {
                         reply.putExtra(KEY_GLASS_WASH, glassWash(ctx));
                         reply.putExtra(KEY_GLASS_SATURATION, glassSaturation(ctx));
                         reply.putExtra(KEY_UNIFIED_LIST, unifiedList(ctx));
+                        reply.putExtra(KEY_ANTI_REVOKE, antiRevokeEnabled(ctx));
                         ctx.sendBroadcast(reply);
                         android.util.Log.i("WeChatGlassCfg", "STATE sent");
                         return;
@@ -156,6 +159,7 @@ public final class HookConfig {
                     int glassSaturation = intent.getIntExtra(KEY_GLASS_SATURATION,
                             DEFAULT_GLASS_SATURATION);
                     boolean unifiedList = intent.getBooleanExtra(KEY_UNIFIED_LIST, false);
+                    boolean antiRevoke = intent.getBooleanExtra(KEY_ANTI_REVOKE, false);
                     ctx.getSharedPreferences(PREFS, 0).edit()
                             .putBoolean(KEY_GLASS, glass)
                             .putBoolean(KEY_NATIVE_LIST, nativeList)
@@ -181,6 +185,7 @@ public final class HookConfig {
                             .putInt(KEY_GLASS_WASH, glassWash)
                             .putInt(KEY_GLASS_SATURATION, glassSaturation)
                             .putBoolean(KEY_UNIFIED_LIST, unifiedList)
+                            .putBoolean(KEY_ANTI_REVOKE, antiRevoke)
                             .apply();
                     com.wechatglass.m3.M3Theme.refresh();
                     android.util.Log.i("WeChatGlass", "config broadcast glass=" + glass
@@ -255,6 +260,11 @@ public final class HookConfig {
 
     static boolean unifiedList(Context context) {
         return boolWithModuleFallback(context, KEY_UNIFIED_LIST, false);
+    }
+
+    /** Anti-revoke is opt-in and off by default. */
+    static boolean antiRevokeEnabled(Context context) {
+        return boolWithModuleFallback(context, KEY_ANTI_REVOKE, false);
     }
 
     /** Message bubble tail: off by default (plain rounded rectangle). */

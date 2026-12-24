@@ -1,0 +1,435 @@
+package com.wechatglass;
+
+import android.content.Context;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.TextView;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+/**
+ * Anti-revoke, adapted to WeChat 8.0.81.
+ *
+ * <p>Incoming messages are read only through WeChat's native MsgInfoStorage
+ * (j9.S3). Before WeChat's revoke consumer rewrites the original row, the
+ * module copies the original snapshot into its own SQLite table and
+ * short-circuits that local rewrite.
+ *
+ * <p>All message types keep their original bubble, dim the bubble content to
+ * 50% opacity, and get a separate red "（已撤回）" label outside the bubble on
+ * the side facing the receiver. The label itself is also 50% opaque.
+ *
+ * <p>Only incoming recalls are intercepted; self-sent recalls and the network
+ * server record are left to WeChat.
+ */
+final class AntiRevokeHook {
+
+    private static final String TAG = "WeChatGlass";
+    private static final String PROBE_TAG = "WeChatGlassAntiRevoke";
+    private static final float RECALL_ALPHA = 0.5f;
+    private static final String RECALL_SUFFIX = "（已撤回）";
+    private static final int RECALL_RED = 0xFFE53935;
+    private static final int LABEL_TEXT_SIZE_SP = 12;
+    private static final int LABEL_GAP_DP = 4;
+
+    private static final Map<View, String> BOUND_KEYS =
+            Collections.synchronizedMap(new WeakHashMap<View, String>());
+    private static final Map<View, Boolean> BOUND_SELF =
+            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final Map<View, View> DIMMED_CONTENT =
+            Collections.synchronizedMap(new WeakHashMap<View, View>());
+    private static final Map<View, LabelState> LABELS =
+            Collections.synchronizedMap(new WeakHashMap<View, LabelState>());
+
+    private AntiRevokeHook() {
+    }
+
+    static void install(ClassLoader cl) {
+        hookDeclaredMethod(cl, "o61.u", "d", 6, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                handleRevoke(cl, param);
+            }
+        });
+        hookDeclaredMethod(cl, "kr5.g", "h", 6, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                handleMessageBound(param);
+            }
+        });
+    }
+
+    private static void hookDeclaredMethod(ClassLoader cl, String className,
+                                           String methodName, int paramCount,
+                                           XC_MethodHook hook) {
+        try {
+            Class<?> cls = XposedHelpers.findClass(className, cl);
+            for (Method method : cls.getDeclaredMethods()) {
+                if (method.getName().equals(methodName)
+                        && method.getParameterCount() == paramCount) {
+                    XposedBridge.hookMethod(method, hook);
+                    XposedBridge.log(TAG + " anti-revoke hook: " + className
+                            + "." + methodName + "/" + paramCount);
+                    return;
+                }
+            }
+            XposedBridge.log(TAG + " anti-revoke hook target missing: "
+                    + className + "." + methodName + "/" + paramCount);
+        } catch (Throwable throwable) {
+            XposedBridge.log(TAG + " anti-revoke hook failed: " + className
+                    + "." + methodName + " " + throwable);
+        }
+    }
+
+    /** o61.u.d(talker, msgSvrId, p0, replaceMsg, ...) is the 8.0.81 revoke consumer. */
+    private static void handleRevoke(ClassLoader cl, XC_MethodHook.MethodHookParam param) {
+        try {
+            Object[] args = param.args;
+            if (args == null || args.length < 3 || !(args[0] instanceof String)
+                    || !(args[1] instanceof Number)) {
+                return;
+            }
+            String talker = (String) args[0];
+            long svrId = ((Number) args[1]).longValue();
+            Context context = AntiRevokeStore.context();
+            if (context == null || !HookConfig.antiRevokeEnabled(context)) {
+                return;
+            }
+            Object message = readMessage(cl, talker, svrId);
+            if (message == null) {
+                return;
+            }
+            Object isSend = XposedHelpers.callMethod(message, "C0");
+            if (Boolean.TRUE.equals(isSend)) {
+                // Keep the sender's own recall scene path working normally.
+                return;
+            }
+            long msgId = asLong(XposedHelpers.callMethod(message, "getMsgId"));
+            int type = asInt(XposedHelpers.callMethod(message, "getType"));
+            long createTime = asLong(XposedHelpers.callMethod(message, "getCreateTime"));
+            String content = String.valueOf(XposedHelpers.callMethod(message, "j"));
+            AntiRevokeStore.setContext(context);
+            boolean saved = AntiRevokeStore.remember(context, talker, svrId,
+                    msgId, type, content, createTime, false);
+            if (!saved) {
+                android.util.Log.w(PROBE_TAG,
+                        "snapshot save failed, leaving WeChat native revoke path");
+                return;
+            }
+            String key = AntiRevokeStore.key(talker, svrId);
+            refreshBound(key);
+            // Keep the original message row; only the local message rewrite is
+            // skipped. No WeChat database table is written by this module.
+            param.setResult(null);
+            android.util.Log.i(PROBE_TAG, "kept recalled message: " + key);
+        } catch (Throwable throwable) {
+            XposedBridge.log(TAG + " anti-revoke before failed: " + throwable);
+        }
+    }
+
+    private static Object readMessage(ClassLoader cl, String talker, long svrId) {
+        if (talker == null || talker.isEmpty() || svrId == 0L) {
+            return null;
+        }
+        Object logic = XposedHelpers.callStaticMethod(
+                XposedHelpers.findClass("o61.i9", cl), "b");
+        Object storage = XposedHelpers.callMethod(logic, "v");
+        return XposedHelpers.callMethod(storage, "S3", talker, svrId);
+    }
+
+    /** After 8.0.81's MvvmChattingItem binds a row. */
+    private static void handleMessageBound(XC_MethodHook.MethodHookParam param) {
+        try {
+            if (param.args == null || param.args.length < 2) {
+                return;
+            }
+            View row = itemView(param.args[0]);
+            if (row == null) {
+                return;
+            }
+            Context context = row.getContext();
+            if (context == null) {
+                return;
+            }
+            AntiRevokeStore.setContext(context);
+            Object message = messageFromItem(param.args[1]);
+            if (message == null) {
+                return;
+            }
+            String talker = String.valueOf(XposedHelpers.callMethod(message, "N0"));
+            long svrId = asLong(XposedHelpers.callMethod(message, "G0"));
+            boolean self = Boolean.TRUE.equals(
+                    XposedHelpers.callMethod(message, "C0"));
+            String key = AntiRevokeStore.key(talker, svrId);
+            BOUND_KEYS.put(row, key);
+            BOUND_SELF.put(row, self);
+            clearRecallStyle(row);
+            if (!HookConfig.antiRevokeEnabled(context) || self) {
+                return;
+            }
+            if (AntiRevokeStore.isRecalled(context, talker, svrId)) {
+                applyRecallStyle(row, self);
+            }
+        } catch (Throwable throwable) {
+            XposedBridge.log(TAG + " anti-revoke bind failed: " + throwable);
+        }
+    }
+
+    private static void refreshBound(String key) {
+        List<View> rows = new ArrayList<>();
+        synchronized (BOUND_KEYS) {
+            for (Map.Entry<View, String> entry : BOUND_KEYS.entrySet()) {
+                if (key.equals(entry.getValue())) {
+                    rows.add(entry.getKey());
+                }
+            }
+        }
+        for (final View row : rows) {
+            row.post(new Runnable() {
+                @Override
+                public void run() {
+                    String current = BOUND_KEYS.get(row);
+                    if (!key.equals(current)) {
+                        return;
+                    }
+                    Context context = row.getContext();
+                    if (context == null || !HookConfig.antiRevokeEnabled(context)) {
+                        return;
+                    }
+                    boolean self = Boolean.TRUE.equals(BOUND_SELF.get(row));
+                    applyRecallStyle(row, self);
+                }
+            });
+        }
+    }
+
+    private static View itemView(Object holder) {
+        if (holder == null) {
+            return null;
+        }
+        try {
+            Object view = XposedHelpers.getObjectField(holder, "itemView");
+            return view instanceof View ? (View) view : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object messageFromItem(Object item) {
+        if (item == null) {
+            return null;
+        }
+        // Runtime field names, not JADX's display renames:
+        // nr5.d.d -> us5.a, us5.a.b -> com.tencent.mm.storage.i9.
+        // Keep the JADX names as a fallback for other builds of 8.0.81.
+        Object params = readField(item, "d");
+        if (params == null) {
+            params = readField(item, "f406478d");
+        }
+        if (params == null) {
+            return null;
+        }
+        Object message = readField(params, "b");
+        if (message == null) {
+            message = readField(params, "f508156b");
+        }
+        return message;
+    }
+
+    private static Object readField(Object object, String name) {
+        if (object == null || name == null) {
+            return null;
+        }
+        Class<?> type = object.getClass();
+        while (type != null) {
+            try {
+                java.lang.reflect.Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(object);
+            } catch (NoSuchFieldException ignored) {
+                type = type.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void applyRecallStyle(View row, boolean self) {
+        View content = findMessageContent(row);
+        if (content == null) {
+            return;
+        }
+        View previous = DIMMED_CONTENT.put(row, content);
+        if (previous != null && previous != content) {
+            previous.setAlpha(1f);
+        }
+        content.setAlpha(RECALL_ALPHA);
+        attachRecallLabel(row, self, content);
+    }
+
+    private static void clearRecallStyle(View row) {
+        View content = DIMMED_CONTENT.remove(row);
+        if (content != null) {
+            content.setAlpha(1f);
+        }
+        LabelState label = LABELS.remove(row);
+        if (label != null) {
+            try {
+                row.getViewTreeObserver().removeOnPreDrawListener(label.listener);
+            } catch (Throwable ignored) {
+            }
+            ViewGroup parent = label.label.getParent() instanceof ViewGroup
+                    ? (ViewGroup) label.label.getParent() : null;
+            if (parent != null) {
+                parent.removeView(label.label);
+            }
+        }
+    }
+
+    private static View findMessageContent(View row) {
+        Object tag = row.getTag();
+        if (tag != null) {
+            try {
+                Object main = XposedHelpers.callMethod(tag, "getMainContainerView");
+                if (main instanceof View) {
+                    return (View) main;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return findTaggedChild(row);
+    }
+
+    private static View findTaggedChild(View root) {
+        if (root == null) {
+            return null;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                Object tag = child.getTag();
+                if (child.getVisibility() == View.VISIBLE && tag != null
+                        && tag.getClass().getName()
+                        .startsWith("com.tencent.mm.ui.chatting.viewitems")) {
+                    return child;
+                }
+                View found = findTaggedChild(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void attachRecallLabel(View row, boolean self, View anchor) {
+        if (!(row instanceof ViewGroup) || LABELS.containsKey(row)) {
+            return;
+        }
+        ViewGroup rowGroup = (ViewGroup) row;
+        TextView label = new TextView(row.getContext());
+        label.setText(RECALL_SUFFIX);
+        label.setTextColor(RECALL_RED);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, LABEL_TEXT_SIZE_SP);
+        label.setIncludeFontPadding(false);
+        label.setSingleLine(true);
+        label.setGravity(Gravity.CENTER);
+        label.setAlpha(RECALL_ALPHA);
+        rowGroup.addView(label, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+
+        final LabelState state = new LabelState(row, label, anchor, self);
+        state.listener = new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                positionRecallLabel(state);
+                return true;
+            }
+        };
+        LABELS.put(row, state);
+        row.getViewTreeObserver().addOnPreDrawListener(state.listener);
+    }
+
+    private static void positionRecallLabel(LabelState state) {
+        View row = state.row;
+        if (!row.isAttachedToWindow() || row.getWidth() == 0) {
+            return;
+        }
+        View anchor = state.anchor;
+        if (!anchor.isAttachedToWindow() || anchor.getWidth() == 0) {
+            anchor = findMessageContent(row);
+            if (anchor == null) {
+                return;
+            }
+            state.anchor = anchor;
+        }
+        int labelWidth = state.label.getMeasuredWidth();
+        int labelHeight = state.label.getMeasuredHeight();
+        if (labelWidth == 0 || labelHeight == 0) {
+            return;
+        }
+        row.getLocationOnScreen(state.rowLocation);
+        anchor.getLocationOnScreen(state.anchorLocation);
+        float anchorLeft = state.anchorLocation[0] - state.rowLocation[0];
+        float anchorRight = anchorLeft + anchor.getWidth();
+        float anchorBottom = state.anchorLocation[1] - state.rowLocation[1]
+                + anchor.getHeight();
+        float gap = dp(row.getContext(), LABEL_GAP_DP);
+        float rowRightLimit = row.getWidth() - labelWidth;
+        float targetX = state.self
+                ? (anchorLeft - gap - labelWidth)
+                : (anchorRight + gap);
+        targetX = Math.max(0f, Math.min(targetX, rowRightLimit));
+        float targetY = anchorBottom - labelHeight;
+        targetY = Math.max(0f, Math.min(targetY, row.getHeight() - labelHeight));
+        if (state.label.getTranslationX() != targetX) {
+            state.label.setTranslationX(targetX);
+        }
+        if (state.label.getTranslationY() != targetY) {
+            state.label.setTranslationY(targetY);
+        }
+    }
+
+    private static int dp(Context context, int value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    private static int asInt(Object value) {
+        return value instanceof Number ? ((Number) value).intValue() : 0;
+    }
+
+    private static long asLong(Object value) {
+        return value instanceof Number ? ((Number) value).longValue() : 0L;
+    }
+
+    private static final class LabelState {
+        final View row;
+        final TextView label;
+        View anchor;
+        final boolean self;
+        final int[] rowLocation = new int[2];
+        final int[] anchorLocation = new int[2];
+        ViewTreeObserver.OnPreDrawListener listener;
+
+        LabelState(View row, TextView label, View anchor, boolean self) {
+            this.row = row;
+            this.label = label;
+            this.anchor = anchor;
+            this.self = self;
+        }
+    }
+}

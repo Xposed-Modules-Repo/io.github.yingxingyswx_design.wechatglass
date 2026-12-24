@@ -80,6 +80,7 @@ public class SettingsActivity extends ComponentActivity {
     private M3Switch redPacketIconSwitch;
     private M3Switch bubbleGlassSwitch;
     private M3Switch unifiedListSwitch;
+    private M3Switch antiRevokeSwitch;
     private M3Switch bubbleGlassTintSwitch;
     private M3Switch bubbleNoRimSwitch;
     private M3Switch stickerRoundSwitch;
@@ -122,6 +123,7 @@ public class SettingsActivity extends ComponentActivity {
     private static final String KEY_GLASS_SATURATION = "glass_saturation_pct";
     private static final String KEY_BALANCE_CARD = "balance_card";
     static final String KEY_UNIFIED_LIST = "unified_list";
+    static final String KEY_ANTI_REVOKE = "anti_revoke";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -253,6 +255,39 @@ public class SettingsActivity extends ComponentActivity {
         unifiedRestartHint.setTextSize(12f);
         unifiedRestartHint.setTextColor(onVar);
         root.addView(unifiedRestartHint, lp(-1, -2, 0, dp(4)));
+
+        // 防撤回：默认关闭，开启前必须确认风险使用说明。
+        root.addView(section("防撤回", card, onBg, onVar));
+        LinearLayout antiRevokeRow = new LinearLayout(this);
+        antiRevokeRow.setOrientation(LinearLayout.HORIZONTAL);
+        antiRevokeRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView antiRevokeLabel = new TextView(this);
+        antiRevokeLabel.setText("启用防撤回");
+        antiRevokeLabel.setTextSize(16f);
+        antiRevokeLabel.setTextColor(onBg);
+        antiRevokeRow.addView(antiRevokeLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        antiRevokeSwitch = new M3Switch(this);
+        antiRevokeSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_ANTI_REVOKE, false));
+        antiRevokeSwitch.setOnClickListener(v -> {
+            if (antiRevokeSwitch.isChecked()) {
+                antiRevokeSwitch.setCheckedNoAnim(false);
+                getSharedPreferences(PREFS, 0).edit()
+                        .putBoolean(KEY_ANTI_REVOKE, false).commit();
+                pushConfig();
+            } else {
+                showAntiRevokeWarning();
+            }
+        });
+        antiRevokeRow.addView(antiRevokeSwitch);
+        root.addView(antiRevokeRow, lp(-1, -2, 0, dp(8)));
+
+        TextView antiRevokeHint = new TextView(this);
+        antiRevokeHint.setText("只读取微信本地消息并写入模块自建表；撤回前会先保存原文。");
+        antiRevokeHint.setTextSize(13f);
+        antiRevokeHint.setTextColor(onVar);
+        root.addView(antiRevokeHint, lp(-1, -2, 0, dp(4)));
 
         // 3. 液态玻璃参数（实时生效，默认值 = 当前观感）
         root.addView(section("液态玻璃", card, onBg, onVar));
@@ -1203,6 +1238,8 @@ public class SettingsActivity extends ComponentActivity {
                     balanceCardSwitch != null && balanceCardSwitch.isChecked());
             intent.putExtra("unified_list",
                     unifiedListSwitch != null && unifiedListSwitch.isChecked());
+            intent.putExtra("anti_revoke",
+                    antiRevokeSwitch != null && antiRevokeSwitch.isChecked());
             sendBroadcast(intent);
         } catch (Throwable ignored) {
         }
@@ -1722,6 +1759,24 @@ public class SettingsActivity extends ComponentActivity {
                 "开启后会大幅度提高封号风险，如果账号封禁，本模块的开发者概不负责",
                 "仍然开启", enable,
                 null, null, "取消", null, true);
+    }
+
+    /** Red warning shown before anti-revoke can be enabled. */
+    private void showAntiRevokeWarning() {
+        Runnable enable = () -> {
+            antiRevokeSwitch.setCheckedNoAnim(true);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_ANTI_REVOKE, true).commit();
+            pushConfig();
+        };
+        String warning = "防撤回会增加封号风险\n并且会有一些意想不到的结果和真相";
+        if (Miuix.enabled(this)) {
+            MiuixDialogs.showWarningMessage(this, "警告", warning,
+                    "仍然开启", enable, "取消", null);
+            return;
+        }
+        com.wechatglass.m3.M3EDialog.showWarningMessage(this, "警告", warning,
+                "仍然开启", enable, "取消", null);
     }
     /** Keeps the Material Design dependent switches in sync with the mode. */
     private void updateM3GatedSwitches() {

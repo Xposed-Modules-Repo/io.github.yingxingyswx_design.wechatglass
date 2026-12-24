@@ -83,6 +83,40 @@ object MiuixDialogs {
     }
 
     @JvmStatic
+    fun showWarningMessage(
+        activity: Activity,
+        title: String?,
+        message: String,
+        positive: String?,
+        onPositive: Runnable?,
+        negative: String?,
+        onNegative: Runnable?,
+    ): Dialog {
+        var dialog: Dialog? = null
+        val window = MiuixDialogWindow(activity, true) {
+            MessageContent(
+                title = title,
+                message = message,
+                positive = positive,
+                onPositive = {
+                    onPositive?.run()
+                    dialog?.dismiss()
+                },
+                negative = negative,
+                onNegative = {
+                    onNegative?.run()
+                    dialog?.dismiss()
+                },
+                positiveIsError = true,
+                messageIsError = true,
+            )
+        }
+        dialog = window
+        window.show()
+        return window
+    }
+
+    @JvmStatic
     fun showEasterEgg(activity: Activity, image: Drawable): Dialog {
         var dialog: Dialog? = null
         val window = MiuixDialogWindow(activity, true) {
@@ -159,6 +193,7 @@ private fun MessageContent(
     negative: String?,
     onNegative: () -> Unit,
     positiveIsError: Boolean,
+    messageIsError: Boolean = false,
 ) {
     val maxBodyHeight = (LocalConfiguration.current.screenHeightDp * 0.42f).dp
     DialogCard {
@@ -180,7 +215,11 @@ private fun MessageContent(
             Text(
                 text = message,
                 style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                color = if (messageIsError) {
+                    MiuixTheme.colorScheme.error
+                } else {
+                    MiuixTheme.colorScheme.onBackgroundVariant
+                },
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
