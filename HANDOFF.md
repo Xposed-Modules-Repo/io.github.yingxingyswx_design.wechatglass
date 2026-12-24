@@ -1,204 +1,252 @@
-# 交接文档（HANDOFF）
+# 微信NewUI 1.4.0 交接文档（HANDOFF）
 
-> 更新于 2026-11-25，**v1.2.1 已发布**。新对话先读这份，再动代码。
+> 更新于 2026-12-24。当前已发布 **v1.4.0**；下一大版本目标为 **2.0.0**。
+> 新窗口先读本文件、`VERSION.md`、`README.md`、`THIRD_PARTY_NOTICES.md`，再动代码。
 
 ## 0. 一句话现状
 
-微信 8.0.79 的 LSPosed 模块，**v1.2.1 已发布**（Store 标准 tag `4-1.2.1`）。已完成：首页液态玻璃顶栏 + 三段切换器、底部液态玻璃导航、聊天页玻璃（面板/输入栏）、媒体/表情消息气泡（面积 +25% / 居中 / 保留尾巴）、每条消息时间胶囊、自建列表未读实时刷新。
+微信 8.0.79 / 8.0.81 LSPosed 模块，**v1.4.0 已发布**。App 侧已接入 Miuix 0.9.5-rc06 和 Material Components 1.14.0：Miuix 模式的关于页、液态玻璃设置页已改成 Miuix Compose；Material 模式已换成 Material 3 Expressive 主题和动画控件。微信侧仍是原来的 8.0.79 / 8.0.81 实现，2.0.0 准备在微信侧做 Miuix 设计、自建消息列表、home / 通讯录 / 发现 / 我 页面重构和源码拆分。
 
-**下一步：把「通讯录 / 发现 / 我」三个页面按 M3 Expressive 重做**（首页自建列表已完成，这三页仍是微信原生 UI）。
+## 1. 当前版本与仓库
 
-## 0.1 当前版本与产物
+- versionCode：`140`
+- versionName：`1.4.0.release`
+- 本地产物：
+  - `out/wechat-glass-1.4.0.apk`
+  - `out/wechat-glass-1.4.0-source.zip`
+- 项目许可证：**Apache-2.0**，见 `LICENSE`
+- GitHub 所属人：`liHeng-kairu`
+- 仓库名保持不变：
+  - 个人源码：`liHeng-kairu/WeChat-NewUI-paw`
+  - 个人镜像：`liHeng-kairu/io.github.yingxingyswx_design.wechatglass`
+  - Xposed 官方：`Xposed-Modules-Repo/io.github.yingxingyswx_design.wechatglass`
+- 本地主项目：`C:\codes\projects\wechat_NewUI_kairu`
+- 本地备份仓库：`C:\git\wechat_NewUI_kairu`
+- 设备反编译资料：`decompiled/`（约 2.27 GB，不进入构建和发布包）：
+  - `decompiled/wechat_8.0.81/base.apk`
+  - `decompiled/wechat_8.0.81/apktool/`
+  - `decompiled/wechat_8.0.81/apktool_res/`
+  - `decompiled/docs/`：微信 UI / 顶栏 / 导航栏等分析文档
+  - `decompiled/jadx/`：`device_*` 与 `jadx_*` 单类反编译文件
 
-- `versionCode = 4` / `versionName = 1.2.1`；产物 `out/wechat-glass-1.2.1.apk`
-- Store release tag：`4-1.2.1`（Xposed-Modules-Repo 的 bot 会把 `v.x.y` 自动规范成 `<versionCode>-x.y`）
-- 备份仓 `C:\git\wechat_chat_ui` HEAD `ece57ae`，工作树干净；三个仓库都有 v1.2.1
+### 1.4.0 Release 状态
 
-## 0.2 两条硬规则（用户明确要求）
+- 个人原仓库：`v1.4.0`，APK + 源码包
+- 个人镜像仓库：`v1.4.0`，APK
+- Xposed 仓库：最新显示为 `140-1.4.0.release`，APK
+  - 这是 Xposed 仓按 `versionCode-versionName` 规范生成的标签
+  - 1.4.0 的更新正文结尾带有 `此更新不可跳过`
+- **旧的 `1.3.14` Release 在三个仓库都保留，不要删除。**
 
-1. **每次编译成功后必须 `.\publish.ps1 -Message "..."` 提交到 `C:\git\wechat_chat_ui`**（生成快照 + commit）。
-2. **任何新增封号风险的 hook 必须先经用户批准**：改方法语义（`setResult`/`invokeOriginalMethod`）、全局/系统类 hook、`hookAllMethods`、触碰消息/账号/DB/网络/支付。只读 UI 属性、本地绘制、在已有 hook 里加分支不需要批准。
+## 2. 三条硬规则（用户明确要求，不能绕过）
 
-## 0.3 环境与设备注意
+1. **每次编译成功后必须提交到 `C:\git\wechat_NewUI_kairu` 备份**
+   - `assembleRelease` / `build.ps1` 会自动调用 `publish.ps1`。
+   - 如果用其它方式编译或只跑了部分任务，必须手动补：
+     `.\publish.ps1 -Message "..."`
+2. **任何新增 Hook 必须先经用户明确批准**
+   - 包括新增 `findAndHookMethod`、扩大现有 hook 范围、`hookAllMethods`、修改方法语义、hook 全局/系统类、触碰消息/账号/DB/网络/支付。
+   - 提方案要写清：目标类与方法 → 为什么必须 hook → 不 hook 的替代方案 → 封号风险评估。
+   - 只读 UI 属性、纯本地绘制、**已有 hook** 内增加分支不算新增 hook，但要在回复里说明。
+3. **找实际对象，不找名字**
+   - 类名、资源 id、混淆字段名只能作为进入对象图的入口。
+   - 拿到对象后用对象关系与框架 API：`getAdapter()`、`getItem()`、`performItemClick()`、`getChildAt()`、`instanceof`、结构校验。
+   - 不要新增基于 `className.contains("...")`、硬编码 id、标题文字、JADX 字段名的行为判断。
 
-- 设备 user 0（Henry）/ user 10（壶中界）；测试默认 **user 0**，装包要两个 user 都装。
-- adb 会间歇性掉线：**每次 adb 操作前先 `adb devices`，没设备就停下报告**，不要空等/重试。
-- user 10 的模块状态偶发显示"等待微信回应"（不稳定，已确认注入正常），优先级低。
-- 命令模板：`.gradlew.bat :app:assembleRelease` → `adb push out\wechat-glass-1.2.1.apk /data/local/tmp/wg.apk` → `adb shell pm install -r --user 0 /data/local/tmp/wg.apk`（user 10 同理）。
+补充限制：
 
+- 不要直接读写微信数据库；聊天记录在 Android 本地通常是加密的，导入导出文件也不是明文 SQLite。
+- 网络下载、依赖下载需要用户批准；开发依赖统一放在 `C:\dev-dependency`。
+- 每次 adb 操作前先 `adb devices`；设备掉线就停下报告，不要空等/重试。
+- 诊断优先看日志和对象状态，不要依赖图片识别。
 
-## 0.4 下一步：通讯录 / 发现 / 我 的 M3 化
+## 3. 环境
 
-- 设计依据：`docs/M3E设计规范.md`（四页布局蓝图、组件、分轮 R3/R4/R5）与 `docs/GoogleChat-UI-Spec.md`（尺寸/颜色/圆角基准）。
-- 已完成、可参考的实现：
-  - `HomeGlassHook`：decor 级 overlay、原生 ActionBar 隐藏、列表 padding、`ViewPager.getCurrentItem()` 判页；
-  - `HomeCategoryPage`：自建 ListView、`applyAvatarShape()` 跟随「圆形头像」开关、未读角标实时刷新。
-- 微信侧结构：`LauncherUI` 下 `MainTabUI` / `MoreTabUI`；四个 tab 由 `LauncherUIBottomTabView` 切换，通讯录/发现/我 各占 `WxViewPager` 的一页。
-- 建议路线（低风险优先）：
-  1. 先做「悬浮玻璃顶栏 + 大标题」：复用 `HomeGlassHook` 的 overlay/chip，按当前 ViewPager 页区分；
-  2. 再做列表皮肤：优先给**原生列表**加 padding/圆角/分隔线，而不是自建列表（首页自建列表已被证明成本很高、易抖动）；
-  3. 头像/图标统一走 `applyAvatarShape()` 与 m3 token。
-- 红线：不碰消息/通讯录数据、不写 DB、不改网络与支付；微信类名一律字符串反射。
-- 验收：`docs/M3E设计规范.md` §9 清单（日/夜、Monet 开/关、点击偏移 0、切 tab 10 次无重影）。
+- 设备：`c412785e`，测试 user 0 / user 10 都要安装
+- 微信：8.0.81，`com.tencent.mm`
+- Android SDK：`C:\dev-dependency\android-sdk`
+- Gradle 用户目录：`C:\dev-dependency\gradle-home`
+- 构建：AGP 9.4.1、Gradle 9.8.2、Kotlin Compose 插件 2.4.21、Java 11 target
+- App 依赖：
+  - Miuix `0.9.5-rc06`
+  - Material Components `1.14.0`
+  - AndroidLiquidGlass `backdrop` 2.0.2 / `shapes` 1.2.1
+  - Miuix 使用 `Theme.Material3Expressive.DayNight.NoActionBar` 作为基础主题
+- 设备实际微信 APK 副本：`C:\dev-dependency\wechat-base-device-8.0.81.apk`
 
-## 1. 仓库与产物
-
-- 源码仓库（备份，带 CHANGES/快照）：`C:\codes\模块\wechat_chat_ui` → 远程 `https://github.com/yingxingyswx-design/WeChat-NewUI-paw`（分支 `release-v0.2`）
-  - 每轮改动必须 `.\publish.ps1 -Message "..."`（生成备份快照 + commit），重要节点加 `important:` 前缀。
-- 公开模块仓库（Store 用）：`https://github.com/Xposed-Modules-Repo/io.github.yingxingyswx_design.wechatglass`
-  - 另有一份自建镜像：`https://github.com/yingxingyswx-design/io.github.yingxingyswx_design.wechatglass`
-- 包名：`io.github.yingxingyswx_design.wechatglass`（versionCode 1 / versionName 1.0）
-  - 旧包 `com.wechatglass` 已废弃并卸载（Store 拒过：com.* 域名式包名无 TXT 验证）。
-- 产物：`out/wechat-glass-1.1.apk`（v1.1，约 1.10 MB）
-
-## 2. 构建 / 安装 / 测试
+构建命令：
 
 ```powershell
-cd C:\codes\模块\wechat_chat_ui
-.\gradlew.bat :app:assembleRelease
-# 构建成功且 out\wechat-glass-1.1.apk 时间戳更新后再安装
-adb push out\wechat-glass-1.1.apk /data/local/tmp/wg.apk
-adb shell pm install -r --user 0 /data/local/tmp/wg.apk
-adb shell pm install -r --user 10 /data/local/tmp/wg.apk
-adb shell am force-stop --user 0 com.tencent.mm
-adb shell am start --user 0 -n com.tencent.mm/.ui.LauncherUI
+cd C:\codes\projects\wechat_NewUI_kairu
+$env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
+.\gradlew.bat --offline --no-daemon :app:assembleRelease
 ```
 
-- 2026-11-23 起构建已迁移到 Gradle：AGP 9.4.1 / Gradle 9.8.2 / JDK 17 / compileSdk 36，`local.properties` 指向本机 SDK；release 用 `debug.keystore` 签名，和历史安装包一致。
-- 旧的 `build.ps1`（aapt2 + javac + d8 + zipalign + apksigner）保留作离线回退，见 `README.md`。
-- 设备：Xiaomi 2211133C（fuxi），用户 `0:Henry`、`10:壶中界`；adb serial 常为 `c412785e`，偶尔掉线。
-- 模块日志 tag：`WeChatGlass`（用 `android.util.Log`，不是 XposedBridge.log）。
-- 崩溃/现象排查：`adb logcat -c` → 复现 → `adb logcat -d -v threadtime > debug/full_*.txt`。
+## 4. 当前架构
 
-## 3. 模块结构（`app/src/main/java/com/wechatglass/`）
+项目是 Java + Kotlin Compose 混合 App，同时包含注入微信进程的 Xposed 代码。
 
-| 文件 | 职责 |
-|---|---|
-| `HookEntry.java` | 总入口：hook 微信 `LauncherUI`/`MainTabUI`/适配器 setter/底部 tab；安装各 Hook |
-| `HomeGlassHook.java` | 首页核心：overlay、顶栏、切换器、自建页、原生行扫描、配置应用、tick |
-| `HomeCategoryBar.java` | 三段切换器：液态玻璃胶囊、弹簧动画（`Spring`+`Choreographer`）、长按拖拽 |
-| `HomeCategoryPage.java` | 自建会话列表（ListView）：置顶/未置顶分组、头像、时间、入口行、顶部空面积 |
-| `ConversationIndex.java` | 只读 SQL 索引：好友/群/系统、会话、置顶位、预览格式化 |
-| `FilteredConversationAdapter.java` | 包装微信原生 `iq5.a1`，按分类过滤 |
-| `HomeConversationFilter.java` | 分类过滤（FRIEND/GROUP/SYSTEM），attach 到原生列表 |
-| `ChatGlassHook.java` | 聊天页：玻璃顶栏、表情/+ 面板、壁纸模糊 |
-| `HookConfig.java` | 微信进程内的配置：广播收 CONFIG、回 STATE、存 WeChat prefs |
-| `SettingsActivity.java` | 模块 GUI：液态玻璃开关、M3 开关、壁纸、强制停止/打开微信 |
-| `ConfigProvider.java` | 未使用的 ContentProvider（authority 已改为新包名） |
-| `AvatarLoader.java` | 反射 `com.tencent.mm.pluginsdk.ui.u.b(ImageView, username, ...)` |
-| `liquid/*` | 玻璃：`Backdrop`、`LiquidGlassPanel`、`PanelGlassDrawable`、`Spring`、`StackBlur`、`ViewGeom`、`LiquidPanelFactory` |
+### 入口与核心 Hook
 
-## 4. 微信侧关键混淆名 / 接口（8.0.79）
+- `HookEntry.java`
+  - LSPosed / Xposed API 82 入口
+  - 安装 LauncherUI、ChattingUI、日夜间、资源、ActionBar 等 hook
+  - 新增 hook 前必须先拿批准
+- `HomeGlassHook.java`（很大，约 156 KB）
+  - 首页玻璃、顶栏、分类选择器、会话列表布局、状态栏、统一列表、几何校准
+- `ChatGlassHook.java`（很大，约 134 KB）
+  - 聊天页玻璃、顶栏、底部面板、输入栏、状态栏、聊天页生命周期
+- `ChatBubbleStyler.java`（很大，约 130 KB）
+  - 消息气泡、时间标签、表情/媒体样式
+- `HomeConversationFilter.java`
+  - 首页会话过滤、统一会话列表、分类模式
+  - 同时支持两套 8.0.81 混淆结构：
+    - 设备实际：`eu5.x` adapter / `eu5.m` data source / `zt5.e`
+    - 另一套构件：`oq5.v` / `oq5.l` / `iq5.e`
+  - 设备实际 item：`zt5.a0`，会话字段 `f567500d`，用户名方法 `w()`
+- `ConversationIndex.java`
+  - 首页好友/群聊/系统分类只读索引
+  - 不写微信存储
+- `FilteredConversationAdapter.java`
+  - 8.0.79 ListView 过滤包装
+- `UpdateChecker.java`
+  - GitHub Release 更新检查
+  - 最新版本 Toast、可跳过更新 Toast、不可跳过弹窗
+  - 强制标记：Release 正文包含 `此更新不可跳过`
 
-- 会话列表：`com.tencent.mm.ui.conversation.ConversationListView`（id `mjd`），适配器 `iq5.a1`，列表 header 数量为 1。
-- TaskBar（下拉小程序面板）：`com.tencent.mm.plugin.taskbar.ui.TaskBarContainer` / `TaskBarView`；分区 `TaskBarSectionWeAppRecyclerView`（`xq4.n0`）、`TaskBarSectionCommonUsedWeAppRecyclerView`（`xq4.m`）。**`xq4.q` 是“搜索小程序”行，不是设备行**（踩过）。
-- 底部 tab：`LauncherUIBottomTabView.setTo(int)`；当前页用 `ViewPager.getCurrentItem()`（WxViewPager）判断更可靠。
-- 顶栏：`androidx.appcompat.widget.ActionBarContainer`（隐藏它，放我们的 overlay）。
-- 存储：`l51.i9.b()` → `.r()` 联系人存储、`.s()` 会话存储、`.d()` DB；SQL 走 `callMethod(db,"A",sql,null)`。
-- 好友 SQL：`type & 1 != 0 and type & 32 = 0 and type & 8 = 0 and verifyFlag & 8 = 0 and deleteFlag = 0`，排除 `%@chatroom`/`%@im.chatroom`。
-- 会话表 `rconversation`：`username, digest, content, msgType, flag, conversationTime, unReadCount`。
-- **置顶位是 `flag & 0x4000000000000000L`**（16 位十六进制；之前写成 14 位 0x40000000000000 导致永远不置顶）。
-- 头像：`com.tencent.mm.pluginsdk.ui.u.b`。
-- 已登入设备行：`xq4.q` 实为搜索行；设备行/笔记行仍在原生 header 里，未完全定位。
+### 自建页面
 
-## 5. 玻璃实现要点
+- `HomeCategoryPage.java`
+  - App 自建会话列表（M3 风格）
+- `M3PageHost.java` / `M3PageBase.java`
+  - 自建通讯录 / 发现 / 我 页面宿主
+- `M3ContactsPage.java` / `M3GridPage.java`
+  - 通讯录页、发现页 / 我页的 M3 页面
+- `M3Slider.java` / `M3Switch.java` / `M3SwitchCore.java`
+  - 旧自绘 Material 控件
+  - Material 1.4.0 接入后，`M3Switch` 是包装：
+    - Miuix 模式：`M3SwitchCore` 自绘
+    - Material 模式：真正的 `MaterialSwitch`
+- `m3/`
+  - `M3ColorScheme`、`M3Theme`、`M3Type`、`M3Motion`、`M3EDialog` 等自定义 M3 token
+- `liquidtab/`、`liquidnav/`、`liquid/`
+  - AndroidLiquidGlass / WeChat-LiquidGlass 相关底部导航、玻璃绘制、背板采样
 
-- `LiquidGlassPanel`：`RenderNode` 采样 backdrop → 饱和度 → 模糊 → 面层 + 高光 + 1dp 微信灰描边（`#D6D6D6` 亮 / `#3C3C3C` 暗）。
-- **AGSL 透镜（LENS_MIN_SDK）已禁用**（设为 99）：它的采样坐标错误会把屏幕平铺成多列重影。要恢复折射必须先修 shader 的 `size/offset`。
-- **backdrop 绝不能用 `decor`**：玻璃在 decor 里，采样 decor 会递归把自己画进去（多列重影）。
-- 首页玻璃 backdrop：原生列表时用 `ConversationListView.getParent()`（MainUIView）；自建列表时用 `HomeCategoryPage`。
-- `findVisibleList()` **不要要求 `isShown()`**：自建列表显示时原生列表是 INVISIBLE，但仍要能被采样。
+### App 设置页
 
-## 6. 配置通道（GUI ↔ 微信）
+- `SettingsActivity.java`（约 80 KB）
+  - 设置页外壳、4 个页面、配置广播、状态回传
+  - 页面：
+    - 液态玻璃
+    - Material Design
+    - 其他
+    - 关于（旧 `AboutPageView` fallback）
+  - 统一会话列表在「其他」页，下面有“需要重启微信”
+  - 消息气泡总开关关闭时，媒体/尾巴/玻璃/染色/描边/时间等子项不可开启
+  - 已移除“操作”里的检查更新按钮
+- `MiuixGlassSettingsView.kt`
+  - Miuix 模式的液态玻璃页，Compose + Miuix `SliderPreference`
+- `MiuixAboutView.kt`
+  - Miuix 模式的关于页，Compose + Miuix `Scaffold` / `TopAppBar` / `SwitchPreference` / `ArrowPreference`
+- 目前 Miuix 模式只切了「关于」「液态玻璃」两页；Material Design / 其他页仍是 Java 旧页面，底部导航仍是 AndroidLiquidGlass。
+- 目前 Material 模式使用 Material 3 Expressive 主题，`M3Switch`、设置按钮、玻璃滑块已换为真实 Material Components；其余卡片/页面仍是旧的 Java 布局。
 
-- 微信侧：`HookConfig` 注册 `com.wechatglass.CONFIG`（写）与 `com.wechatglass.QUERY`（读），收到 QUERY 回 `com.wechatglass.STATE` 给模块 App。
-- GUI：打开时发 QUERY，收到 STATE 后刷新开关（**不要在 onOpen 时 push**，会拿本地旧值覆盖微信侧）。
-- 用户点开关才 push CONFIG。
-- 开关语义：**关 = 微信原生列表（默认），开 = 自建列表（实验）**。
-- 已知坑：`M3Switch.setChecked()` 里不能调 `performClick()`（会递归爆栈，已修）。
+### 更新与发布
 
-## 7. 当前策略：原生列表主线
+- `build.ps1`：旧的 aapt2 / javac / d8 / apksigner 离线回退
+- `publish.ps1`：镜像源码到备份仓、提交、生成快照
+- `app/build.gradle.kts`：Gradle 构建、自动备份
+- 版本一致性：`app/build.gradle.kts` 与 `ModuleVersion.java` 必须同时改
+- Release 附件：
+  - 个人原仓库：APK + source zip
+  - 个人镜像 / Xposed：APK
 
-- `tryInstall()`：`setupList()` → `resolveHomeList()`（先解析 `homeListView`）→ 非原生模式才 `installCategoryPage()` → `installCategoryBar()`。
-- **顺序很重要**：页面需要 `homeListView` 才能挂载；以前先装页面导致 backdrop=null、切换器没玻璃。
-- 原生列表**不要设 INVISIBLE**：会触发 ViewPager 页面回收，切 tab 回来出现抽搐/重影；自建页是盖在它上面的不透明视图。
-- `attach()` 必须复用已有 hook，不能销毁重建（否则切换器弹簧从 0 重播 = “一直切换动画”）。
+## 5. 1.4.0 已完成内容
 
-## 8. 已知问题 / 雷区
+- Miuix 依赖落地，关于页和液态玻璃设置页改 Miuix Compose。
+- 关于页组件贡献者更新：
+  - miuix / YuKongA
+  - material-components / Google
+  - baka / WeChat-LiquidGlass
+  - MrSluffy / blur-engine
+  - Kyant / Android Liquid Glass
+- 关于页头像、页尾致谢、GitHub 用户名链接更新。
+- Material Components 1.14.0 + Theme.Material3Expressive，Material 模式开关/按钮/滑块接入实际组件。
+- 项目统一 Apache-2.0，三个仓库都加入 `LICENSE` 并更新 README。
+- 原生 8.0.81 统一会话列表支持，选择器可见性/宽度修复，状态栏与冷启动高度修复。
+- 更新检查改为：
+  - 冷启动一次
+  - 最新版 Toast：`此版本已经是最新版本`
+  - 可跳过版 Toast：`发现新版本，可前往“关于”点击“下载最新包”更新`
+  - 强制版本：标题 `此更新修复恶性bug，不可跳过`，仅一个 `下载最新包` 按钮，不可关闭
+  - Release 正文末尾必须带 `此更新不可跳过`
+- 下载改为 release APK 直链、公共下载目录、浏览器下载页。
+- 项目路径迁移到 `C:\codes\projects\wechat_NewUI_kairu`；备份仓迁移到 `C:\git\wechat_NewUI_kairu`。
 
-1. AGSL 折射未恢复（透镜坐标 bug）。
-2. 自建列表与微信 ViewPager 仍有冲突风险（切 tab 抽搐/重影出现过）；所以默认原生。
-3. 自建列表顶部三个入口行文本不准：`xq4.q` 是“搜索小程序”，不是“已登入设备”；置顶笔记行未定位。
-4. 预览格式化：贴纸/图片/语音/视频/位置/名片/App 标题已做；`%s` 占位符（群聊 digest）还没替换成发送者名字。
-5. 只读 DB，未写 `rconversation`（封号风险考虑）。
-6. 无版本门禁：只按 8.0.79 混淆名适配。
-7. 壁纸：聊天页玻璃采样的是模块 App 里选的壁纸，必须在 App 内「选择壁纸」。
+## 6. 已知问题 / 注意点
 
-## 9. 下一步：自建列表用真正的 M3 Expressive
+- Miuix 重构只是第一阶段，Material Design / 其他页和底部导航还未切 Miuix。
+- Xposed 仓的最新 1.4.0 Release 标签为 `140-1.4.0.release`，个人原 / 个人镜像为 `v1.4.0`。
+- 旧 `1.3.14` Release 三仓都保留，不要删。
+- Miuix 模式目前是 Compose，Material 模式是 Java View；同一设置控件同时存在两套实现，后续需要统一/拆分。
+- `HomeGlassHook`、`ChatGlassHook`、`ChatBubbleStyler`、`SettingsActivity` 都是超大文件，2.0.0 必须拆。
+- 微信 8.0.81 有两套混淆结构，必须保持兼容：
+  - 设备实际 `zt5.e` / `eu5.m` / `eu5.x`
+  - 另一套 `iq5.e` / `oq5.l` / `oq5.v`
+- 统一会话列表需要重启微信；原生选择器最近已修，但改动大文件时容易回归。
+- 未完全解决/需要继续验证的旧问题：
+  - 从「服务」等原生页面返回首页有时掉回微信原生列表
+  - 群聊少量成员昵称可能被套上消息气泡
+  - 底栏 AGSL 高光在软件采样路径会被安全跳过
+  - 微信升级后混淆名/结构变化可能整体失效
+- 更新器目前根据 Release 标签中的数字解析版本；新 tag `v1.4.0` 会被解析为 `140`，和当前 versionCode 140 对齐。后续新版本需保持这个关系，或改更新器解析逻辑。
 
-目标：把 `HomeCategoryPage` 从“类似 M3 的自绘列表”升级为**按 M3 Expressive 规范**的界面。
+## 7. 2.0.0 方向
 
-建议方案：
-- **设计 token**：M3 颜色角色（surface / surfaceContainer / onSurfaceVariant / primary）、`16dp` 页边距、`56–64dp` 行高、`16–24dp` 圆角、state layer（hover/press 8%/12%）。
-- **列表行**：左侧 40dp 圆角方形头像，标题 `bodyLarge`（16sp/500），预览 `bodyMedium`（14sp/onSurfaceVariant），右侧时间 `labelSmall`；不画分隔线，用分组间距 + 小节标题（`labelLarge`，颜色 onSurfaceVariant）。
-- **分组**：置顶 / 未置顶，小节标题 `titleSmall` + `8dp` 上间距；不要灰色大色块（用户明确不喜欢“传统 Header”感）。
-- **切换器**：M3 分段按钮（segmented button）规格：40dp 高、全圆角、选中 tonal 填充（微信绿）、图标+文字、弹簧 morph。
-- **动效**：继续用 `liquid.Spring`；行按压用 state layer + `scale 0.98`；切换用 container transform / fade-through（M3 motion）。
-- **玻璃**：玻璃只做“背景层”，内容层必须清晰；不要在文字上叠模糊。
-- **验收**：与原生列表对比截图；切 tab 来回 10 次无重影/抽搐；置顶分组正确；点击偏移为 0（注意 ListView header 的 `getHeaderViewsCount()`）。
+用户已明确：下一大版本是 **2.0.0**，开新窗口做微信侧 Miuix 设计。范围：
 
-实现顺序建议：
-1. 先做视觉 token 与行布局（不动数据）。
-2. 再做分组/空态/入口行（入口行先只放“小程序”，设备/笔记行待定位）。
-3. 最后做动效与玻璃背景（避免又陷入 ViewPager 问题）。
-4. 每步 `publish.ps1` 提交 + 真机截图。
+1. 微信侧 Miuix 设计
+   - 不再只是修改原生 View，而是逐步替换/重建微信的首页、通讯录、发现、我页、聊天页。
+2. 消息数据层
+   - 聊天页历史消息读取：只读、运行时微信对象/接口，不写数据库。
+   - 之前已讨论：Android 微信本地消息库通常是加密的；聊天记录导出不是明文 SQLite。
+   - 用户说实时新消息已有实现，但本仓库暂未定位到独立模块；新窗口开始前先确认其代码来源。
+3. 聊天页自建消息列表
+   - 历史消息 + 实时新消息接入自建消息列表。
+   - Miuix 风格气泡、图片/视频/语音/表情/撤回/系统消息等类型要单独设计。
+4. home / 通讯录 / 发现 / 我 各种重构
+   - 页面、数据源、动画、统一视觉。
+5. 维护性
+   - 拆源码：建议按 `hook`、`home`、`chat`、`data/conversation`、`data/message`、`ui/miuix`、`ui/material`、`settings`、`liquid` 分包。
+   - 把 150 KB 级 Hook 拆成“入口 / UI 识别 / 几何 / 数据适配 / 动画”多文件。
+   - 先立 feature switch / 回退开关，避免 bug 指数级爆发时整机不可用。
+   - 保留旧实现直到新实现通过回归，不要一次删除所有旧代码。
 
-## 10. 发布流程（Store）
+2.0.0 建议工作顺序：
 
-- 官方仓库：`Xposed-Modules-Repo/io.github.yingxingyswx_design.wechatglass`（MAINTAIN 权限，邀请已接受）。
-- 要求：仓库描述非空（已设）、至少一个 release、tag = `VersionCode-VersionName`（当前 `1-1.0`），release 带 APK。
-- 发版：改 manifest 的 versionCode/versionName → 构建 → 在官方仓库发新 tag（如 `2-1.1`）→ 上传 APK。
-- 注意：**只覆盖 release 资产不会触发 bot**；要重新创建 release/tag。
-- 提交入口：https://modules.lsposed.org/submission （#2709 已 approved）。
+1. 先冻结 1.4.0 现状并建 2.0.0 分支 / 新窗口。
+2. 盘点微信对象图、消息数据接口、现有全部 hook。
+3. 先拆数据层和对象适配层，再接 UI。
+4. Miuix 视觉先做首页和聊天页，再做通讯录/发现/我。
+5. 每步只替换一个页面/一类消息，保留旧路径回退。
+6. 强制更新标记留在 release 正文最后；发布前确认旧 1.3.14 不被删除。
 
-## 11. 调试速查
+## 8. 新窗口首先做什么
 
-- LSPosed 配置库（root）：`/data/adb/lspd/config/modules_config.db`（含 `modules` / `modules_state` / `scope`）。
-- 抓配置：`adb shell su -c "cp /data/adb/lspd/config/modules_config.db /sdcard/mc.db"` → `adb pull`（用 `adb pull`，别用 PowerShell `>` 重定向往二进制）。
-- 屏幕：`adb shell screencap -p /sdcard/x.png` + `adb pull`。
-- 点击坐标：底部 tab 约 `(250,2270)=微信`、`(440,2270)=通讯录`、`(620,2270)=发现`、`(800,2270)=我`。
-- 切 tab 复现：`input tap 440 2270` → `input tap 250 2270`。
+1. 读本文件、`README.md`、`VERSION.md`、`THIRD_PARTY_NOTICES.md`。
+2. 检查 `git -C C:\git\wechat_NewUI_kairu status` 和三个远端 Release，确认没有未提交/未推送改动。
+3. 确认 2.0.0 新分支和 feature switch。
+4. 研究微信侧消息层前，先写清“新增 hook 方案 + 风险 + 替代方案”给用户批准。
+5. 源码拆分先做目录设计，不要直接大改 `HomeGlassHook` / `ChatGlassHook` 核心逻辑。
 
-## 12. 2026-11-23：M3E 全量方向
+## 9. 组件许可
 
-用户已确认：**全量使用 Material 3 Expressive**（聊天、通讯录、发现、我统一设计语言），
-动态色彩基于系统 Monet，默认微信绿。完整规范见 [docs/M3E设计规范.md](docs/M3E设计规范.md)。
+本项目自身使用 Apache-2.0。第三方组件及许可：
 
-已落地设计系统底座（`com.wechatglass.m3`：`M3ColorScheme` / `M3Theme` / `M3Type` /
-`M3Motion` / `M3Shape` / `M3Drawable`），下一步按 R2–R6 分轮替换页面：
-微信页 → 通讯录 → 发现 → 我 → 聊天悬浮层/底部导航。
+- Miuix（Apache-2.0）：<https://github.com/compose-miuix-ui/miuix?utm_source>
+- Material Components（Apache-2.0）：<https://github.com/material-components/material-components-android?utm_source>
+- WeChat-LiquidGlass（MIT）：<https://github.com/liuran001/WeChat-LiquidGlass>
+- blur-engine（Apache-2.0）：<https://github.com/MrSluffy/blur-engine>
+- AndroidLiquidGlass（Apache-2.0）：<https://github.com/Kyant0/AndroidLiquidGlass>
 
-边界：聊天消息列表/气泡仍由微信原生 RecyclerView/item 渲染，模块只重绘 item 的
-背景/圆角/字体/间距，不替换消息引擎和点击逻辑；每轮 Gradle 构建、真机验证、
-`publish.ps1` 提交。
-
-## 13. 2026-11-23：LiquidGlass 底栏移植
-
-`com.wechatglass.liquidtab` 已从 [WeChat-LiquidGlass](https://github.com/liuran001/WeChat-LiquidGlass)
-（MIT）移植底栏：`LiquidGlassInstaller` / `TabBarBridge` / `LiquidGlassHostLayout` /
-`DropletPanel` / `DropletDragController` 等。libxposed API 102 的 hook 桥已换成我们的
-legacy Xposed API 82（`LiquidGlassModule` shim），作用域只传 `HostApp.WECHAT`。
-
-踩坑：微信自己的 `BlurView` 会把 DecorView 画进软件 Canvas，`LiquidGlassPanel` 的
-AGSL 高光会抛 `Software rendering doesn't support RuntimeShader`；已在
-`drawInteractiveHighlight` 加 `canvas.isHardwareAccelerated()` 判断，软件路径跳过高光。
-
-冲突检测只移除原模块的 `com.tencent.mm` scope，保留 QQ。App 顶部运行状态显示
-Root / LSPosed 注入 / 原模块冲突。
-
-## 14. 近期关键提交
-
-- `7544fbc` important: 新 App 图标（自适应 + 传统）
-- `ffe200b` fix: 切换器玻璃恢复（先解析 home 列表再装页面）
-- `d9cd442` 公开仓库同步
-- 新包名重命名后：源码/仓库/Store 提交见 `io.github.yingxingyswx_design.wechatglass`
+完整声明见 `THIRD_PARTY_NOTICES.md`。
