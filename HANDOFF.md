@@ -201,6 +201,99 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
   - 微信升级后混淆名/结构变化可能整体失效
 - 更新器目前根据 Release 标签中的数字解析版本；新 tag `v1.4.0` 会被解析为 `140`，和当前 versionCode 140 对齐。后续新版本需保持这个关系，或改更新器解析逻辑。
 
+## 6.1 微信 8.0.81 绘制结构与层级（重点）
+
+> 以下是运行时结构说明，不是资源名白名单。8.0.81 的混淆类和资源 id 会随构建变化，进入对象图后必须用对象关系校验。
+
+### 总体层级
+
+```text
+DecorView
+└─ FitSystemWindowLayoutView / EdgeToEdge 包装层
+   └─ ActionBarOverlayLayout
+      ├─ ActionBarContainer            ← Activity 级顶栏，和 content 是兄弟
+      └─ ContentFrameLayout
+         └─ FirstScreenFrameLayout
+            └─ CustomViewPager
+               ├─ MainUI               ← 微信页 / 会话列表
+               ├─ MvvmAddressUIFragment ← 通讯录
+               ├─ FindMoreFriendsUI    ← 发现
+               └─ MoreTabUI            ← 我
+```
+
+- 顶栏是 Activity 级别的，四个 tab 共用；切换 tab 主要换 `CustomViewPager` 内容，不重建整个顶栏。
+- `ActionBarContainer` 与内容区是兄弟层级，不属于列表内容，也不属于某个 Fragment。
+- 8.0.81 的主页原生会话列表是 `ConversationRecyclerView`，不是 8.0.79 的 `ConversationListView`；不要再假设 `iq5.a1` 存在。
+- 主页有原生 `TaskBarContainer`（小程序面板等）和底部 `LauncherUIBottomTabView`，两者是不同层次；`TaskBarContainer` 的每一行在展开时懒创建，不能提前强扫。
+- 聊天页在 8.0.81 可能由 `LauncherUI` 直接承载（内嵌聊天），不一定是独立 `ChattingUI`；不要只凭 Activity 类名判断“当前是首页还是在聊天”。
+
+### 主页会话列表的对象链
+
+设备实际 8.0.81：
+
+```text
+ConversationRecyclerView
+└─ adapter eu5.x
+   └─ data source eu5.m
+      └─ base zt5.e
+         └─ item zt5.a0
+```
+
+另一套 8.0.81 构建：
+
+```text
+ConversationRecyclerView
+└─ adapter oq5.v
+   └─ data source oq5.l
+      └─ base iq5.e
+         └─ item ...（以运行时 instanceof 校验为准）
+```
+
+- 8.0.81 的两套类必须同时兼容：`zt5.e / eu5.m / eu5.x` 和 `iq5.e / oq5.l / oq5.v`。
+- 原生列表接数据时应从 adapter / data source 的对象关系进入，不能靠类名直接判断条目类型。
+- 过滤发生在 data source 的 `g` 方法附近；不要 eager resolve 混淆请求类，可能对应 dex 尚未加载。现有代码用 `hookAllMethods` + 参数个数校验，避免 `ClassNotFoundException`。
+- 原生列表的 RecyclerView 已经在原生 header 下方开始，8.0.81 下 `listTopInset()` 返回 0；不要再加上状态栏 + 8dp，否则冷启动/切换时整列会下沉。
+- 自建首页列表显示时，原生列表可能被设为 `INVISIBLE` 但仍在底层绘制，玻璃采样和位置判断仍要保留它；不要因为 `isShown()==false` 就删除或丢弃。
+- 选择器出现时机要等原生 header/列表 layout 完成；“统一分组会话列表”需要重启微信后才能稳定生效。
+
+### 聊天页与内嵌聊天层级
+
+```text
+ChattingUI（或 LauncherUI 内嵌聊天）
+└─ ChattingUIFragment
+   └─ ChattingUILayout
+      ├─ 顶栏 / ActionBar
+      ├─ 消息列表（ScrollControlRecyclerView / RecyclerView）
+      ├─ ChatFooter / 输入行 / EditText
+      └─ 表情 / 更多面板
+```
+
+- 判定聊天页要同时接受：
+  - 独立 `ChattingUI` 的聊天列表；
+  - `LauncherUI` 内嵌聊天（当前 `HomeGlassHook` 有 `EMBEDDED_CHAT` 分支；`ChatBubbleStyler` 对 `LauncherUI` 也挂轮询）。
+- 内嵌聊天时，首页的悬浮顶栏要隐藏，并清理 LauncherUI 的状态栏 scrim，否则会盖住聊天页顶部的渐进模糊。
+- 聊天消息列表优先按 `ScrollControlRecyclerView` 之类结构入口找，但要用 `instanceof ViewGroup`、子项数量、位置校验；不要按“标题文字/条目文字”识别。
+- 消息 item 是运行时 `new` / `addView` / adapter 绑定的，同一个消息类型可能有多个渲染器；`getIdentifier` 经常返回错误 id，JADX 字段名也会变。
+- 消息气泡样式必须跟 adapter 的 bind/回收一起看：WeChat 会在 bind 时重绑背景和文字，必须在每次绑定后恢复我们的样式，不能只在首次 attach 时设置。
+- 输入区 8.0.81 的 id/字段变了；如果旧 id 找不到，应退回到真实 `EditText` 的父容器。不要强制改 input wrapper 的高度，8.0.81 的输入背景自带 insets，强改会压变形 tint 层。
+- 8.0.81 的 footer 高度和可见 input row 高度可能相差约 38px；玻璃底边用可见 input row 计算，`footerHeight - inputRowHeight`，不要用旧的负 margin/固定值。
+- 聊天底部同时处理状态栏、导航栏 insets；聊天页 wallpaper 可以画到导航栏后面，但输入行必须抬起来。
+
+### 8.0.81 容易踩的资源与签名坑
+
+- 资源 id / 资源名只是进入对象图的提示，不能作为行为分支；8.0.81 已确认发生过：
+  - 输入框 wrapper id 变化；
+  - 首页右侧工具按钮图标在第一次 layout 之后才绑定；
+  - 菜单触摸区域变宽；
+  - `TaskBarContainer` 行懒创建；
+  - `WeChatBlurBar` 的混淆包名从 8.0.79 的 `ll5.*` 变成 8.0.81 的 `bp5.*`。
+- 不要写 `View.setAlpha(double)` 之类不存在的签名；`alpha` 只有 `float` 版本。之前已有 hook 因此出现 `NoSuchMethodError`，反射前先核对真实参数类型。
+- 8.0.81 的首页顶部仍可能出现“旧 bar 看起来还在，但当前 `ActionBarContainer` 已移除/隐藏”的状态；必须同时校验 `ActionBarContainer` 父链、可见性、位置和尺寸，不能只看一个 view。
+- 顶栏/导航栏的颜色和 scrim 会在 resume、tab 切换、滚动时重画；不要只做一次性设置，要在现有 tick/已有 hook 中重复校验。
+- `LauncherUI` / `ChattingUI` 的 edge-to-edge 包裹、状态栏透明、导航栏颜色是几层叠加的；几何问题优先打日志记录 `getLocationOnScreen`、`getHeight()`、padding、可见性、父链，再改代码，不靠截图猜。
+- 微信 8.0.81 的首页和聊天页可能使用不同构建变体，class/field 名存在两套；新代码必须至少在设备实际 `zt5/eu5` 和另一套 `iq5/oq5` 下各验证一次。
+- 新逻辑入口要先问：当前对象是原生列表、内嵌聊天、独立聊天、TaskBar 还是顶栏？层级判定错误会导致整页错位或把首页样式套到聊天页。
+
 ## 7. 2.0.0 方向
 
 用户已明确：下一大版本是 **2.0.0**，开新窗口做微信侧 Miuix 设计。范围：
