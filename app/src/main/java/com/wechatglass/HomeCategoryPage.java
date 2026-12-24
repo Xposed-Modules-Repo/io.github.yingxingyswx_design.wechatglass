@@ -212,13 +212,6 @@ final class HomeCategoryPage extends FrameLayout {
         View keepChild = list.getChildAt(0);
         int keepTop = keepChild == null ? 0 : keepChild.getTop() - list.getPaddingTop();
         currentMode = mode;
-        java.util.Comparator<ConversationIndex.Entry> byTime =
-                new java.util.Comparator<ConversationIndex.Entry>() {
-                    @Override
-                    public int compare(ConversationIndex.Entry a, ConversationIndex.Entry b) {
-                        return Long.compare(b.time, a.time);
-                    }
-                };
 
         List<Row> rows = new ArrayList<>();
         rows.add(new Row("小程序", "weapp"));
@@ -227,17 +220,23 @@ final class HomeCategoryPage extends FrameLayout {
                 ? noteText : "置顶笔记", "note"));
 
         if (HookConfig.unifiedList(getContext())) {
+            // WeChat-default mode: one flat list, no section headers and no
+            // regrouping. Pinned conversations stay first, then time order.
+            List<ConversationIndex.Entry> flat = new ArrayList<>();
+            addConversationEntries(ConversationIndex.friends(), flat);
+            addConversationEntries(ConversationIndex.groups(), flat);
+            addConversationEntries(ConversationIndex.system(), flat);
             List<ConversationIndex.Entry> pinned = new ArrayList<>();
-            List<ConversationIndex.Entry> chats = new ArrayList<>();
-            List<ConversationIndex.Entry> groups = new ArrayList<>();
-            List<ConversationIndex.Entry> wechats = new ArrayList<>();
-            collectUnified(ConversationIndex.friends(), pinned, chats);
-            collectUnified(ConversationIndex.groups(), pinned, groups);
-            collectUnified(ConversationIndex.system(), pinned, wechats);
-            addSection(rows, "置顶", pinned, byTime);
-            addSection(rows, "聊天", chats, byTime);
-            addSection(rows, "群聊", groups, byTime);
-            addSection(rows, "微信", wechats, byTime);
+            List<ConversationIndex.Entry> unpinned = new ArrayList<>();
+            for (ConversationIndex.Entry entry : flat) {
+                if (entry.pinned) {
+                    pinned.add(entry);
+                } else {
+                    unpinned.add(entry);
+                }
+            }
+            addSection(rows, "置顶", pinned);
+            addSection(rows, "未置顶", unpinned);
         } else {
             List<ConversationIndex.Entry> data;
             switch (mode) {
@@ -255,14 +254,17 @@ final class HomeCategoryPage extends FrameLayout {
             List<ConversationIndex.Entry> pinned = new ArrayList<>();
             List<ConversationIndex.Entry> unpinned = new ArrayList<>();
             for (ConversationIndex.Entry entry : data) {
+                if (!entry.hasConversation) {
+                    continue;
+                }
                 if (entry.pinned) {
                     pinned.add(entry);
                 } else {
                     unpinned.add(entry);
                 }
             }
-            addSection(rows, "置顶", pinned, byTime);
-            addSection(rows, "未置顶", unpinned, byTime);
+            addSection(rows, "置顶", pinned);
+            addSection(rows, "未置顶", unpinned);
         }
         adapter.setData(rows);
         if (modeChanged) {
@@ -276,29 +278,39 @@ final class HomeCategoryPage extends FrameLayout {
         }
     }
 
-    private static void collectUnified(List<ConversationIndex.Entry> source,
-                                       List<ConversationIndex.Entry> pinned,
-                                       List<ConversationIndex.Entry> target) {
+    private static void addConversationEntries(List<ConversationIndex.Entry> source,
+                                               List<ConversationIndex.Entry> target) {
         for (ConversationIndex.Entry entry : source) {
-            if (entry.pinned) {
-                pinned.add(entry);
-            } else if (entry.hasConversation) {
+            if (entry.hasConversation) {
                 target.add(entry);
             }
         }
     }
 
     private static void addSection(List<Row> rows, String title,
-                                   List<ConversationIndex.Entry> items,
-                                   java.util.Comparator<ConversationIndex.Entry> comparator) {
+                                   List<ConversationIndex.Entry> items) {
         if (items.isEmpty()) {
             return;
         }
-        java.util.Collections.sort(items, comparator);
+        sortEntries(items);
         rows.add(new Row(title));
         for (ConversationIndex.Entry entry : items) {
             rows.add(new Row(entry));
         }
+    }
+
+    private static void sortEntries(List<ConversationIndex.Entry> entries) {
+        java.util.Collections.sort(entries,
+                new java.util.Comparator<ConversationIndex.Entry>() {
+                    @Override
+                    public int compare(ConversationIndex.Entry a,
+                                       ConversationIndex.Entry b) {
+                        if (a.pinned != b.pinned) {
+                            return a.pinned ? -1 : 1;
+                        }
+                        return Long.compare(b.time, a.time);
+                    }
+                });
     }
 
     void setPaddings(int top, int bottom) {

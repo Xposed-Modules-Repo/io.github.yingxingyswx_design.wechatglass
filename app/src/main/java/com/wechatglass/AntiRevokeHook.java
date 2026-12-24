@@ -52,6 +52,14 @@ final class AntiRevokeHook {
             Collections.synchronizedMap(new WeakHashMap<View, View>());
     private static final Map<View, LabelState> LABELS =
             Collections.synchronizedMap(new WeakHashMap<View, LabelState>());
+    private static final Map<View, HiddenState> HIDDEN_ROWS =
+            Collections.synchronizedMap(new WeakHashMap<View, HiddenState>());
+    private static final Runnable CONFIG_CHANGE = new Runnable() {
+        @Override
+        public void run() {
+            refreshAllBound();
+        }
+    };
 
     private AntiRevokeHook() {
     }
@@ -69,6 +77,7 @@ final class AntiRevokeHook {
                 handleMessageBound(param);
             }
         });
+        HookConfig.addOnChange(CONFIG_CHANGE);
     }
 
     private static void hookDeclaredMethod(ClassLoader cl, String className,
@@ -176,12 +185,22 @@ final class AntiRevokeHook {
             BOUND_KEYS.put(row, key);
             BOUND_SELF.put(row, self);
             clearRecallStyle(row);
-            if (!HookConfig.antiRevokeEnabled(context) || self) {
+            boolean enabled = HookConfig.antiRevokeEnabled(context);
+            boolean recalled = !self
+                    && AntiRevokeStore.isRecalled(context, talker, svrId);
+            if (!recalled) {
+                showRow(row);
                 return;
             }
-            if (AntiRevokeStore.isRecalled(context, talker, svrId)) {
-                applyRecallStyle(row, self);
+            if (!enabled) {
+                // Turning the feature off must make previously preserved
+                // recalled rows disappear from the chat page. The module's
+                // SQLite snapshot is intentionally kept for re-enabling.
+                hideRow(row);
+                return;
             }
+            showRow(row);
+            applyRecallStyle(row, self);
         } catch (Throwable throwable) {
             XposedBridge.log(TAG + " anti-revoke bind failed: " + throwable);
         }
@@ -204,15 +223,94 @@ final class AntiRevokeHook {
                     if (!key.equals(current)) {
                         return;
                     }
-                    Context context = row.getContext();
-                    if (context == null || !HookConfig.antiRevokeEnabled(context)) {
-                        return;
-                    }
-                    boolean self = Boolean.TRUE.equals(BOUND_SELF.get(row));
-                    applyRecallStyle(row, self);
+                    updateRow(row, key);
                 }
             });
         }
+    }
+
+    /** Re-evaluates every bound chat row after a live config change. */
+    private static void refreshAllBound() {
+        List<View> rows = new ArrayList<>();
+        synchronized (BOUND_KEYS) {
+            rows.addAll(BOUND_KEYS.keySet());
+        }
+        for (final View row : rows) {
+            row.post(new Runnable() {
+                @Override
+                public void run() {
+                    String key = BOUND_KEYS.get(row);
+                    if (key != null) {
+                        updateRow(row, key);
+                    }
+                }
+            });
+        }
+    }
+
+    private static void updateRow(View row, String key) {
+        Context context = row.getContext();
+        if (context == null) {
+            return;
+        }
+        boolean enabled = HookConfig.antiRevokeEnabled(context);
+        boolean self = Boolean.TRUE.equals(BOUND_SELF.get(row));
+        boolean recalled = !self
+                && AntiRevokeStore.isRecalledKey(context, key);
+        clearRecallStyle(row);
+        if (!recalled) {
+            showRow(row);
+            return;
+        }
+        if (enabled) {
+            showRow(row);
+            applyRecallStyle(row, self);
+        } else {
+            hideRow(row);
+        }
+    }
+
+    private static void hideRow(View row) {
+        if (!HIDDEN_ROWS.containsKey(row)) {
+            HiddenState state = new HiddenState(row.getLayoutParams(),
+                    row.getMinimumHeight());
+            HIDDEN_ROWS.put(row, state);
+            ViewGroup.LayoutParams lp = row.getLayoutParams();
+            if (lp instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) lp;
+                margin.height = 0;
+                margin.topMargin = 0;
+                margin.bottomMargin = 0;
+                row.setLayoutParams(margin);
+            } else if (lp != null) {
+                lp.height = 0;
+                row.setLayoutParams(lp);
+            }
+            row.setMinimumHeight(0);
+        }
+        row.setVisibility(View.GONE);
+        row.requestLayout();
+    }
+
+    private static void showRow(View row) {
+        HiddenState state = HIDDEN_ROWS.remove(row);
+        if (state == null) {
+            return;
+        }
+        ViewGroup.LayoutParams lp = row.getLayoutParams();
+        if (state.margin && lp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) lp;
+            margin.height = state.height;
+            margin.topMargin = state.topMargin;
+            margin.bottomMargin = state.bottomMargin;
+            row.setLayoutParams(margin);
+        } else if (lp != null) {
+            lp.height = state.height;
+            row.setLayoutParams(lp);
+        }
+        row.setMinimumHeight(state.minHeight);
+        row.setVisibility(View.VISIBLE);
+        row.requestLayout();
     }
 
     private static View itemView(Object holder) {
@@ -414,6 +512,32 @@ final class AntiRevokeHook {
 
     private static long asLong(Object value) {
         return value instanceof Number ? ((Number) value).longValue() : 0L;
+    }
+
+    private static final class HiddenState {
+        final int height;
+        final int topMargin;
+        final int bottomMargin;
+        final int minHeight;
+        final boolean margin;
+
+        HiddenState(ViewGroup.LayoutParams params, int minHeight) {
+            this.minHeight = minHeight;
+            if (params instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams marginParams =
+                        (ViewGroup.MarginLayoutParams) params;
+                this.height = marginParams.height;
+                this.topMargin = marginParams.topMargin;
+                this.bottomMargin = marginParams.bottomMargin;
+                this.margin = true;
+            } else {
+                this.height = params == null
+                        ? ViewGroup.LayoutParams.WRAP_CONTENT : params.height;
+                this.topMargin = 0;
+                this.bottomMargin = 0;
+                this.margin = false;
+            }
+        }
     }
 
     private static final class LabelState {

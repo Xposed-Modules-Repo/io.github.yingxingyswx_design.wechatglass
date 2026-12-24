@@ -116,6 +116,12 @@ final class AntiRevokeStore {
         return RECALLED.contains(key(talker, svrId));
     }
 
+    static synchronized boolean isRecalledKey(Context context, String key) {
+        setContext(context);
+        ensureLoaded();
+        return key != null && RECALLED.contains(key);
+    }
+
     static synchronized boolean remember(Context context, String talker, long svrId,
                                          long msgId, int type, String content,
                                          long createTime, boolean isSend) {

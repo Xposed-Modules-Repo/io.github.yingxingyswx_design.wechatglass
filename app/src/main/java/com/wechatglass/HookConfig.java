@@ -62,19 +62,28 @@ public final class HookConfig {
     static final int DEFAULT_GLASS_AMOUNT = 140;
     static final int DEFAULT_GLASS_WASH = 51;
     static final int DEFAULT_GLASS_SATURATION = 150;
-    static final String KEY_UNIFIED_LIST = "unified_list";
+    /** True enables friend/group conversation grouping; default is flat. */
+    static final String KEY_CONVERSATION_GROUPING = "conversation_grouping";
     /** Anti-revoke switch; default off, and it is a risk feature. */
     static final String KEY_ANTI_REVOKE = "anti_revoke";
     static final int DEFAULT_SEED = 0xFF07C160;
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
     private static volatile Runnable onChange;
+    private static final java.util.List<Runnable> EXTRA_LISTENERS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private HookConfig() {
     }
 
     static void setOnChange(Runnable listener) {
         onChange = listener;
+    }
+
+    static void addOnChange(Runnable listener) {
+        if (listener != null && !EXTRA_LISTENERS.contains(listener)) {
+            EXTRA_LISTENERS.add(listener);
+        }
     }
 
     static void installReceiver(Context context) {
@@ -90,40 +99,7 @@ public final class HookConfig {
                     }
                     if (ACTION_QUERY.equals(intent.getAction())) {
                         android.util.Log.i("WeChatGlassCfg", "QUERY received");
-                        Intent reply = new Intent(ACTION_STATE);
-                        reply.setPackage("io.github.yingxingyswx_design.wechatglass");
-                        reply.putExtra(KEY_GLASS, ctx.getSharedPreferences(PREFS, 0)
-                                .getBoolean(KEY_GLASS, true));
-                        reply.putExtra(KEY_NATIVE_LIST, ctx.getSharedPreferences(PREFS, 0)
-                                .getBoolean(KEY_NATIVE_LIST, true));
-                        reply.putExtra(KEY_COLOR_MONET, ctx.getSharedPreferences(PREFS, 0)
-                                .getBoolean(KEY_COLOR_MONET, false));
-                        reply.putExtra(KEY_COLOR_SEED, ctx.getSharedPreferences(PREFS, 0)
-                                .getInt(KEY_COLOR_SEED, DEFAULT_SEED));
-                        reply.putExtra(KEY_MESSAGE_TIME, messageTimeEnabled(ctx));
-                        reply.putExtra(KEY_MEDIA_BUBBLE, mediaBubbleEnabled(ctx));
-                        reply.putExtra(KEY_ROUND_AVATAR, roundAvatarEnabled(ctx));
-                        reply.putExtra(KEY_BALANCE_CARD, balanceCardEnabled(ctx));
-                        reply.putExtra(KEY_BUBBLE_TAIL, bubbleTail(ctx));
-                        reply.putExtra(KEY_CHAT_TEXT_WHITE, chatTextWhite(ctx));
-                        reply.putExtra(KEY_RED_PACKET_ICON, redPacketIcon(ctx));
-                        reply.putExtra(KEY_BUBBLE_GLASS, bubbleGlass(ctx));
-                        reply.putExtra(KEY_BUBBLE_GLASS_TINT, bubbleGlassTint(ctx));
-                        reply.putExtra(KEY_BUBBLE_NO_RIM, bubbleNoRim(ctx));
-                        reply.putExtra(KEY_BUBBLE_GLASS_TINT_COLOR,
-                                bubbleGlassTintColor(ctx));
-                        reply.putExtra(KEY_STICKER_ROUND, stickerRound(ctx));
-                        reply.putExtra(KEY_BUBBLE_STYLE, bubbleStyle(ctx));
-                        reply.putExtra(KEY_BUBBLE_COLOR, bubbleColor(ctx));
-                        reply.putExtra(KEY_GLASS_BLUR, glassBlur(ctx));
-                        reply.putExtra(KEY_GLASS_REFRACTION, glassRefraction(ctx));
-                        reply.putExtra(KEY_GLASS_AMOUNT, glassAmount(ctx));
-                        reply.putExtra(KEY_GLASS_WASH, glassWash(ctx));
-                        reply.putExtra(KEY_GLASS_SATURATION, glassSaturation(ctx));
-                        reply.putExtra(KEY_UNIFIED_LIST, unifiedList(ctx));
-                        reply.putExtra(KEY_ANTI_REVOKE, antiRevokeEnabled(ctx));
-                        ctx.sendBroadcast(reply);
-                        android.util.Log.i("WeChatGlassCfg", "STATE sent");
+                        sendState(ctx);
                         return;
                     }
                     if (!ACTION.equals(intent.getAction())) {
@@ -158,7 +134,8 @@ public final class HookConfig {
                     int glassWash = intent.getIntExtra(KEY_GLASS_WASH, DEFAULT_GLASS_WASH);
                     int glassSaturation = intent.getIntExtra(KEY_GLASS_SATURATION,
                             DEFAULT_GLASS_SATURATION);
-                    boolean unifiedList = intent.getBooleanExtra(KEY_UNIFIED_LIST, false);
+                    boolean conversationGrouping = intent.getBooleanExtra(
+                            KEY_CONVERSATION_GROUPING, false);
                     boolean antiRevoke = intent.getBooleanExtra(KEY_ANTI_REVOKE, false);
                     ctx.getSharedPreferences(PREFS, 0).edit()
                             .putBoolean(KEY_GLASS, glass)
@@ -184,7 +161,7 @@ public final class HookConfig {
                             .putInt(KEY_GLASS_AMOUNT, glassAmount)
                             .putInt(KEY_GLASS_WASH, glassWash)
                             .putInt(KEY_GLASS_SATURATION, glassSaturation)
-                            .putBoolean(KEY_UNIFIED_LIST, unifiedList)
+                            .putBoolean(KEY_CONVERSATION_GROUPING, conversationGrouping)
                             .putBoolean(KEY_ANTI_REVOKE, antiRevoke)
                             .apply();
                     com.wechatglass.m3.M3Theme.refresh();
@@ -197,6 +174,14 @@ public final class HookConfig {
                     if (listener != null) {
                         listener.run();
                     }
+                    for (Runnable extra : EXTRA_LISTENERS) {
+                        try {
+                            extra.run();
+                        } catch (Throwable throwable) {
+                            android.util.Log.w("WeChatGlassCfg",
+                                    "extra config listener failed", throwable);
+                        }
+                    }
                 }
             };
             IntentFilter filter = new IntentFilter(ACTION);
@@ -207,9 +192,53 @@ public final class HookConfig {
                 context.registerReceiver(receiver, filter);
             }
             android.util.Log.i("WeChatGlass", "config receiver registered");
+            // Announce the injected process once. The GUI also queries on
+            // resume; this covers the case where the GUI is already open while
+            // WeChat is still starting.
+            sendState(context);
         } catch (Throwable throwable) {
             android.util.Log.e("WeChatGlass", "config receiver failed", throwable);
         }
+    }
+
+    /** Sends the real current WeChat-side configuration to the module app. */
+    static void sendState(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        Intent reply = new Intent(ACTION_STATE);
+        reply.setPackage("io.github.yingxingyswx_design.wechatglass");
+        reply.putExtra(KEY_GLASS, ctx.getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_GLASS, true));
+        reply.putExtra(KEY_NATIVE_LIST, ctx.getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_NATIVE_LIST, true));
+        reply.putExtra(KEY_COLOR_MONET, ctx.getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_COLOR_MONET, false));
+        reply.putExtra(KEY_COLOR_SEED, ctx.getSharedPreferences(PREFS, 0)
+                .getInt(KEY_COLOR_SEED, DEFAULT_SEED));
+        reply.putExtra(KEY_MESSAGE_TIME, messageTimeEnabled(ctx));
+        reply.putExtra(KEY_MEDIA_BUBBLE, mediaBubbleEnabled(ctx));
+        reply.putExtra(KEY_ROUND_AVATAR, roundAvatarEnabled(ctx));
+        reply.putExtra(KEY_BALANCE_CARD, balanceCardEnabled(ctx));
+        reply.putExtra(KEY_BUBBLE_TAIL, bubbleTail(ctx));
+        reply.putExtra(KEY_CHAT_TEXT_WHITE, chatTextWhite(ctx));
+        reply.putExtra(KEY_RED_PACKET_ICON, redPacketIcon(ctx));
+        reply.putExtra(KEY_BUBBLE_GLASS, bubbleGlass(ctx));
+        reply.putExtra(KEY_BUBBLE_GLASS_TINT, bubbleGlassTint(ctx));
+        reply.putExtra(KEY_BUBBLE_NO_RIM, bubbleNoRim(ctx));
+        reply.putExtra(KEY_BUBBLE_GLASS_TINT_COLOR, bubbleGlassTintColor(ctx));
+        reply.putExtra(KEY_STICKER_ROUND, stickerRound(ctx));
+        reply.putExtra(KEY_BUBBLE_STYLE, bubbleStyle(ctx));
+        reply.putExtra(KEY_BUBBLE_COLOR, bubbleColor(ctx));
+        reply.putExtra(KEY_GLASS_BLUR, glassBlur(ctx));
+        reply.putExtra(KEY_GLASS_REFRACTION, glassRefraction(ctx));
+        reply.putExtra(KEY_GLASS_AMOUNT, glassAmount(ctx));
+        reply.putExtra(KEY_GLASS_WASH, glassWash(ctx));
+        reply.putExtra(KEY_GLASS_SATURATION, glassSaturation(ctx));
+        reply.putExtra(KEY_CONVERSATION_GROUPING, conversationGrouping(ctx));
+        reply.putExtra(KEY_ANTI_REVOKE, antiRevokeEnabled(ctx));
+        ctx.sendBroadcast(reply);
+        android.util.Log.i("WeChatGlassCfg", "STATE sent");
     }
 
     static boolean glassEnabled(Context context) {
@@ -258,8 +287,14 @@ public final class HookConfig {
         return boolWithModuleFallback(context, KEY_ROUND_AVATAR, false);
     }
 
+    /** True means a flat, ungrouped conversation list (the default). */
     static boolean unifiedList(Context context) {
-        return boolWithModuleFallback(context, KEY_UNIFIED_LIST, false);
+        return !conversationGrouping(context);
+    }
+
+    /** True enables the friends/groups/Weixin category tabs. */
+    static boolean conversationGrouping(Context context) {
+        return boolWithModuleFallback(context, KEY_CONVERSATION_GROUPING, false);
     }
 
     /** Anti-revoke is opt-in and off by default. */

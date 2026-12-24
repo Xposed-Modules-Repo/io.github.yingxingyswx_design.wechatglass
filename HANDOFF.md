@@ -1,20 +1,20 @@
-# 微信NewUI 1.4.3-pre 交接文档（HANDOFF）
+# 微信NewUI 1.4.4 交接文档（HANDOFF）
 
-> 更新于 2026-12-25。当前 **v1.4.3-pre 预发布**；下一大版本目标为 **2.0.0**。
+> 更新于 2026-12-25。当前 **v1.4.4 正式版**；下一大版本目标为 **2.0.0**。
 > 新窗口先读本文件、`VERSION.md`、`README.md`、`THIRD_PARTY_NOTICES.md`，再动代码。
 
 ## 0. 一句话现状
 
-微信 8.0.79 / 8.0.81 LSPosed 模块，**v1.4.3-pre 预发布**。App 侧已接入 Miuix 0.9.5-rc06 和 Material Components 1.14.0：Miuix 模式的关于页、液态玻璃设置页已改成 Miuix Compose；Material 模式已换成 Material 3 Expressive 主题和动画控件。微信侧保留 8.0.79 / 8.0.81 兼容实现，并新增默认关闭的本地自建防撤回；2.0.0 准备继续做 Miuix 设计、自建消息列表、home / 通讯录 / 发现 / 我 页面重构和源码拆分。
+微信 8.0.79 / 8.0.81 LSPosed 模块，**v1.4.4 正式版**。App 侧已接入 Miuix 0.9.5-rc06 和 Material Components 1.14.0：Miuix 模式的关于页、液态玻璃设置页已改成 Miuix Compose；Material 模式已换成 Material 3 Expressive 主题和动画控件。微信侧保留 8.0.79 / 8.0.81 兼容实现，并新增默认关闭的本地自建防撤回；2.0.0 准备继续做 Miuix 设计、自建消息列表、home / 通讯录 / 发现 / 我 页面重构和源码拆分。
 
 ## 1. 当前版本与仓库
 
-- versionCode：`143`
-- versionName：`1.4.3-pre`
-- 发布形态：Pre-Release（可跳过更新）
+- versionCode：`144`
+- versionName：`1.4.4.release`
+- 发布形态：正式版（可跳过更新）
 - 本地产物：
-  - `out/wechat-glass-1.4.3-pre.apk`
-  - `out/wechat-glass-1.4.3-pre-source.zip`
+  - `out/wechat-glass-1.4.4.apk`
+  - `out/wechat-glass-1.4.4-source.zip`
 - 项目许可证：**GPL-3.0**（2026-12-24 起；原 Apache-2.0），见 `LICENSE`
 - GitHub 所属人：`liHeng-kairu`
 - 仓库名保持不变：
@@ -30,14 +30,14 @@
   - `decompiled/docs/`：微信 UI / 顶栏 / 导航栏等分析文档
   - `decompiled/jadx/`：`device_*` 与 `jadx_*` 单类反编译文件
 
-### 1.4.3-pre Release 状态
+### 1.4.4 Release 状态
 
-- 个人原仓库：`v1.4.3-pre`，APK + 源码包
-- 个人镜像仓库：`v1.4.3-pre`，APK
-- Xposed 仓库：`143-1.4.3-pre`，APK
+- 个人原仓库：`v1.4.4`，APK + 源码包
+- 个人镜像仓库：`v1.4.4`，APK
+- Xposed 仓库：`144-1.4.4.release`，APK
   - 这是 Xposed 仓按 `versionCode-versionName` 规范生成的标签
-  - 发布形态为 **Pre-Release**，更新属性为 **可跳过更新**
-- 防撤回更新说明：`增加了防撤回功能，本地自建，未长时间测试确认几乎不封号`
+  - 发布形态为正式版，更新属性为 **可跳过更新**
+- 防撤回风险说明沿用：`增加了防撤回功能，本地自建，未长时间测试确认几乎不封号`
 - **旧版 Release 在三个仓库都保留，不要删除。**
 
 ## 2. 三条硬规则（用户明确要求，不能绕过）
@@ -100,6 +100,9 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
   - 聊天页玻璃、顶栏、底部面板、输入栏、状态栏、聊天页生命周期
 - `ChatBubbleStyler.java`（很大，约 130 KB）
   - 消息气泡、时间标签、表情/媒体样式
+- `HookEntry.java` 启动后安装 `HookConfig` 接收器
+  - 不再等首页 / 聊天 Hook attach；WeChat 主进程 Application 出现后即注册配置与状态接收器
+  - 注册后主动发送一次 `STATE`，配置变更后 App 会延迟查询实际配置，避免“微信在用但未注入”误报
 - `AntiRevokeHook.java` / `AntiRevokeStore.java`
   - 防撤回 Hook：只读 `j9.S3` 原始消息，写入模块自建 SQLite 表，不修改微信消息表
   - 目标 Hook：`o61.u.d`（撤回消费）、`kr5.g.h`（消息行绑定）
@@ -150,7 +153,7 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
     - Material Design
     - 其他
     - 关于（旧 `AboutPageView` fallback）
-  - 统一会话列表在「其他」页，下面有“需要重启微信”
+  - 「其他」页「开启会话（好友、群聊）分组」默认关闭，使用微信原生不分组列表；开启后按好友 / 群聊 / 微信分类，需要重启微信
   - 「其他」页新增「启用防撤回」，默认关闭，开启前显示红色风险警告
   - 消息气泡总开关关闭时，媒体/尾巴/玻璃/染色/描边/时间等子项不可开启
   - 已移除“操作”里的检查更新按钮
@@ -196,21 +199,23 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
 ## 6. 已知问题 / 注意点
 
 - Miuix 重构只是第一阶段，Material Design / 其他页和底部导航还未切 Miuix。
-- Xposed 仓的最新 1.4.3-pre Release 标签为 `143-1.4.3-pre`，个人原 / 个人镜像为 `v1.4.3-pre`。
+- Xposed 仓的最新 1.4.4 Release 标签为 `144-1.4.4.release`，个人原 / 个人镜像为 `v1.4.4`。
 - 旧版 Release 三仓都保留，不要删。
 - Miuix 模式目前是 Compose，Material 模式是 Java View；同一设置控件同时存在两套实现，后续需要统一/拆分。
 - `HomeGlassHook`、`ChatGlassHook`、`ChatBubbleStyler`、`SettingsActivity` 都是超大文件，2.0.0 必须拆。
 - 微信 8.0.81 有两套混淆结构，必须保持兼容：
   - 设备实际 `zt5.e` / `eu5.m` / `eu5.x`
   - 另一套 `iq5.e` / `oq5.l` / `oq5.v`
-- 统一会话列表需要重启微信；原生选择器最近已修，但改动大文件时容易回归。
+- 会话分组默认关闭；开启后需要重启微信才能稳定显示分类。统一列表 / 不分组是默认路径。
 - 未完全解决/需要继续验证的旧问题：
   - 从「服务」等原生页面返回首页有时掉回微信原生列表
   - 群聊少量成员昵称可能被套上消息气泡
   - 底栏 AGSL 高光在软件采样路径会被安全跳过
   - 微信升级后混淆名/结构变化可能整体失效
-- 更新器目前根据 Release 标签中的数字解析版本；`143-1.4.3-pre` 会被解析为 `143`，和当前 versionCode 143 对齐。预发布使用 GitHub Pre-Release，稳定版更新检查仍读取 `releases/latest`。
+- 更新器目前根据 Release 标签中的数字解析版本；`144-1.4.4.release` 会被解析为 `144`，和当前 versionCode 144 对齐。稳定版更新检查读取 `releases/latest`。
 - 防撤回为预览功能，未长时间测试确认几乎不封号；默认关闭，开启前必须确认红色警告。
+- 关闭防撤回后，聊天页里已保留的撤回消息会隐藏并折叠占位，模块自建 SQLite 表不删除；重新开启后恢复显示。
+- MD 自建会话列表暂未转发长按原生会话二级菜单。
 
 ## 6.1 微信 8.0.81 绘制结构与层级（重点）
 
@@ -265,7 +270,7 @@ ConversationRecyclerView
 - 过滤发生在 data source 的 `g` 方法附近；不要 eager resolve 混淆请求类，可能对应 dex 尚未加载。现有代码用 `hookAllMethods` + 参数个数校验，避免 `ClassNotFoundException`。
 - 原生列表的 RecyclerView 已经在原生 header 下方开始，8.0.81 下 `listTopInset()` 返回 0；不要再加上状态栏 + 8dp，否则冷启动/切换时整列会下沉。
 - 自建首页列表显示时，原生列表可能被设为 `INVISIBLE` 但仍在底层绘制，玻璃采样和位置判断仍要保留它；不要因为 `isShown()==false` 就删除或丢弃。
-- 选择器出现时机要等原生 header/列表 layout 完成；“统一分组会话列表”需要重启微信后才能稳定生效。
+- 选择器出现时机要等原生 header/列表 layout 完成；开启“会话（好友、群聊）分组”需要重启微信后才能稳定生效，默认不分组。
 
 ### 聊天页与内嵌聊天层级
 

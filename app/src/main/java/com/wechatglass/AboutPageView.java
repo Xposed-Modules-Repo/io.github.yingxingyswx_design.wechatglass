@@ -21,7 +21,7 @@ import io.github.yingxingyswx_design.wechatglass.R;
 final class AboutPageView extends ScrollView {
 
     private static final String ISSUES_URL =
-            "https://github.com/liHeng-kairu/WeChat-NewUI-paw/issues";
+            "https://github.com/Xposed-Modules-Repo/io.github.yingxingyswx_design.wechatglass/issues";
     private static final String TELEGRAM_URL = "https://t.me/+FFsi7Ust7Oc4MWQx";
     private static final String QQ_GROUP = "2154041285";
 

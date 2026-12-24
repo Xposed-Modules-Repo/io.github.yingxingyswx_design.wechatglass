@@ -215,6 +215,16 @@ final class ChatGlassHook {
         }
     }
 
+    /**
+     * True while a chat hook is active on this activity. In 8.0.81 the chat can
+     * be embedded in LauncherUI, so the home hook still sees the same focused
+     * activity; it must not reset the chat wallpaper capture scope.
+     */
+    static boolean isChatActive(Activity activity) {
+        ChatGlassHook hook = INSTANCES.get(activity);
+        return hook != null && hook.attached && !hook.destroyed;
+    }
+
     static void reapplyStatusBar(Activity activity) {
         ChatGlassHook hook = INSTANCES.get(activity);
         if (hook != null) {

@@ -1164,7 +1164,12 @@ final class HomeGlassHook {
             homeWallLoop = true;
             decor.postDelayed(new Runnable() {
                 @Override public void run() {
-                    if (activity != null && activity.hasWindowFocus()) {
+                    // The 8.0.81 chat can be embedded in LauncherUI, so this
+                    // home activity still has focus while chat is open. Do not
+                    // fight ChatGlassHook over the wallpaper capture scope;
+                    // otherwise the bottom blur flips to the default wallpaper.
+                    if (activity != null && activity.hasWindowFocus()
+                            && !ChatGlassHook.isChatActive(activity)) {
                         com.wechatglass.liquid.LiquidPanelFactory.enableCaptureWallpaper(false);
                         if (decor instanceof ViewGroup) {
                             ViewGroup g = (ViewGroup) decor;
@@ -1181,8 +1186,10 @@ final class HomeGlassHook {
                 }
             }, 500);
         }
-        com.wechatglass.liquid.LiquidPanelFactory.enableCaptureWallpaper(false);
-        android.util.Log.i("WeChatGlass", "CB scope home page OFF");
+        if (!ChatGlassHook.isChatActive(activity)) {
+            com.wechatglass.liquid.LiquidPanelFactory.enableCaptureWallpaper(false);
+            android.util.Log.i("WeChatGlass", "CB scope home page OFF");
+        }
         enableOverlay();
         final android.app.Activity act = activity;
         final ViewGroup ov = overlay;

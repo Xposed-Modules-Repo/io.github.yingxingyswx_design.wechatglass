@@ -93,37 +93,16 @@ final class FilteredConversationAdapter extends BaseAdapter {
     }
 
     private void rebuildUnified(int count) {
-        List<Integer> pinned = new ArrayList<>();
-        List<Integer> chats = new ArrayList<>();
-        List<Integer> groups = new ArrayList<>();
-        List<Integer> wechats = new ArrayList<>();
+        // WeChat-default mode: keep every conversation in the native adapter's
+        // order, with no synthetic section headers and no regrouping.
+        int[] map = new int[count];
         for (int i = 0; i < count; i++) {
-            String talker = HomeConversationFilter.talkerOf(inner, i);
-            if (HomeConversationFilter.isPinned(inner, i)) {
-                pinned.add(i);
-            } else if (talker != null && HomeConversationFilter.isGroup(talker)) {
-                groups.add(i);
-            } else if (talker != null && HomeConversationFilter.isSystem(talker)) {
-                wechats.add(i);
-            } else {
-                chats.add(i);
-            }
+            map[i] = i;
         }
-        int total = pinned.size() + chats.size() + groups.size() + wechats.size()
-                + (pinned.isEmpty() ? 0 : 1)
-                + (chats.isEmpty() ? 0 : 1)
-                + (groups.isEmpty() ? 0 : 1)
-                + (wechats.isEmpty() ? 0 : 1);
-        int[] map = new int[total];
-        int idx = 0;
-        idx = appendSection(map, idx, HEADER_PINNED, pinned);
-        idx = appendSection(map, idx, HEADER_CHAT, chats);
-        idx = appendSection(map, idx, HEADER_GROUP, groups);
-        idx = appendSection(map, idx, HEADER_WECHAT, wechats);
         visible = map;
         if (rebuilds++ < 6) {
-            android.util.Log.i("WeChatGlass", "HL unified rebuild count=" + count
-                    + " total=" + total);
+            android.util.Log.i("WeChatGlass", "HL flat rebuild count=" + count
+                    + " total=" + count);
         }
     }
 
@@ -258,7 +237,9 @@ final class FilteredConversationAdapter extends BaseAdapter {
 
     @Override
     public boolean areAllItemsEnabled() {
-        return !HomeConversationFilter.isUnified();
+        // No synthetic section headers are emitted anymore: both filtered and
+        // WeChat-default flat lists contain only real conversation rows.
+        return true;
     }
 
     @Override

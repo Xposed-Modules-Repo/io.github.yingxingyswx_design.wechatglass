@@ -1,6 +1,7 @@
 package com.wechatglass;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.View;
@@ -11,6 +12,8 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Minimal hook surface: two WeChat UI classes (HomeUI.u, ChatFooter.r1), the
@@ -23,6 +26,8 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static final String CHATTING_UI = "com.tencent.mm.ui.chatting.ChattingUI";
     private static final String LAUNCHER_UI = "com.tencent.mm.ui.LauncherUI";
     private static final String TAG = "WeChatGlass";
+    private static final AtomicBoolean CONFIG_RECEIVER_SCHEDULED =
+            new AtomicBoolean(false);
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -54,9 +59,56 @@ public class HookEntry implements IXposedHookLoadPackage {
         hookNativeHomeFilter(cl);
         hookHomeBottomTab(cl);
         if (WECHAT.equals(processName)) {
+            scheduleConfigReceiver();
             AntiRevokeHook.install(cl);
             com.wechatglass.liquidtab.LiquidTabHook.install(cl);
         }
+    }
+
+    /**
+     * Register the config/status receiver as injected process code, not only
+     * from a UI hook. WeChat may be running in a state where neither the home
+     * nor chat hook has attached yet; previously the module app then saw
+     * "not injected" even though the process was alive. The receiver now comes
+     * up as soon as the main application object exists.
+     */
+    private static void scheduleConfigReceiver() {
+        if (!CONFIG_RECEIVER_SCHEDULED.compareAndSet(false, true)) {
+            return;
+        }
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < 150; i++) {
+                    try {
+                        Object application = Class.forName("android.app.ActivityThread")
+                                .getMethod("currentApplication").invoke(null);
+                        if (application instanceof Context) {
+                            final Context context = (Context) application;
+                            new android.os.Handler(android.os.Looper.getMainLooper())
+                                    .post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            HookConfig.installReceiver(context);
+                                        }
+                                    });
+                            return;
+                        }
+                        Thread.sleep(100L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    } catch (Throwable ignored) {
+                        try {
+                            Thread.sleep(100L);
+                        } catch (InterruptedException interrupted) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }, "wxglass-config-receiver");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private static void watchTinkerClassLoader(final ClassLoader initial) {

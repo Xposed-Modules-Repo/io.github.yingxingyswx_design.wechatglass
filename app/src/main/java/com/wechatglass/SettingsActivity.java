@@ -122,7 +122,8 @@ public class SettingsActivity extends ComponentActivity {
     private static final String KEY_GLASS_WASH = "glass_wash_alpha";
     private static final String KEY_GLASS_SATURATION = "glass_saturation_pct";
     private static final String KEY_BALANCE_CARD = "balance_card";
-    static final String KEY_UNIFIED_LIST = "unified_list";
+    /** True enables friend/group conversation grouping; default is flat. */
+    static final String KEY_CONVERSATION_GROUPING = "conversation_grouping";
     static final String KEY_ANTI_REVOKE = "anti_revoke";
 
     @Override
@@ -225,27 +226,27 @@ public class SettingsActivity extends ComponentActivity {
         unifiedRow.setOrientation(LinearLayout.HORIZONTAL);
         unifiedRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView unifiedLabel = new TextView(this);
-        unifiedLabel.setText("统一分组会话列表");
+        unifiedLabel.setText("开启会话（好友、群聊）分组");
         unifiedLabel.setTextSize(16f);
         unifiedLabel.setTextColor(onBg);
         unifiedRow.addView(unifiedLabel, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         unifiedListSwitch = new M3Switch(this);
         unifiedListSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
-                .getBoolean(KEY_UNIFIED_LIST, false));
+                .getBoolean(KEY_CONVERSATION_GROUPING, false));
         unifiedListSwitch.setOnClickListener(v -> {
             userToggled = true;
             boolean on = !unifiedListSwitch.isChecked();
             unifiedListSwitch.setChecked(on);
             getSharedPreferences(PREFS, 0).edit()
-                    .putBoolean(KEY_UNIFIED_LIST, on).commit();
+                    .putBoolean(KEY_CONVERSATION_GROUPING, on).commit();
             pushConfig();
         });
         unifiedRow.addView(unifiedListSwitch);
         root.addView(unifiedRow, lp(-1, -2, 0, dp(8)));
 
         TextView unifiedHint = new TextView(this);
-        unifiedHint.setText("关闭顶栏强制分类，将聊天、群聊、微信置于同一列表并用小节标题隔开。");
+        unifiedHint.setText("默认关闭，使用微信原生不分组列表；开启后按好友、群聊、微信分类。");
         unifiedHint.setTextSize(13f);
         unifiedHint.setTextColor(onVar);
         root.addView(unifiedHint, lp(-1, -2, 0, dp(4)));
@@ -1127,13 +1128,14 @@ public class SettingsActivity extends ComponentActivity {
                     getSharedPreferences(PREFS, 0).edit()
                             .putBoolean(KEY_STICKER_ROUND, on).apply();
                 }
-                if (intent.hasExtra("unified_list")) {
-                    boolean unified = intent.getBooleanExtra("unified_list", false);
+                if (intent.hasExtra(KEY_CONVERSATION_GROUPING)) {
+                    boolean unified = intent.getBooleanExtra(
+                            KEY_CONVERSATION_GROUPING, false);
                     if (unifiedListSwitch != null) {
                         unifiedListSwitch.setCheckedNoAnim(unified);
                     }
                     getSharedPreferences(PREFS, 0).edit()
-                            .putBoolean(KEY_UNIFIED_LIST, unified).apply();
+                            .putBoolean(KEY_CONVERSATION_GROUPING, unified).apply();
                 }
                 updateM3GatedSwitches();
                 if (!intent.hasExtra("color_monet") && !intent.hasExtra("color_seed")) {
@@ -1236,11 +1238,22 @@ public class SettingsActivity extends ComponentActivity {
             intent.putExtra("glass_wash_alpha", glassPrefs.getInt(KEY_GLASS_WASH, 51));
             intent.putExtra("balance_card",
                     balanceCardSwitch != null && balanceCardSwitch.isChecked());
-            intent.putExtra("unified_list",
+            intent.putExtra(KEY_CONVERSATION_GROUPING,
                     unifiedListSwitch != null && unifiedListSwitch.isChecked());
             intent.putExtra("anti_revoke",
                     antiRevokeSwitch != null && antiRevokeSwitch.isChecked());
             sendBroadcast(intent);
+            // Verify against the actual WeChat-side prefs instead of trusting
+            // the local switch forever. This also refreshes the injection
+            // status after a configuration change.
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            userToggled = false;
+                            sendQuery();
+                        }
+                    }, 400L);
         } catch (Throwable ignored) {
         }
     }
