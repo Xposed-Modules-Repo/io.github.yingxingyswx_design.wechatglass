@@ -137,36 +137,39 @@ final class AboutPageView extends ScrollView {
 
         root.addView(section("主要维护者"));
         LinearLayout maintainers = card();
-        addContributor(maintainers, "Paw", "@liHeng-kairu",
+        addContributor(maintainers, "liHeng-kairu", "Paw", "@liHeng-kairu",
                 R.drawable.avatar_paw, "https://github.com/liHeng-kairu");
         root.addView(maintainers, new LinearLayout.LayoutParams(-1, -2));
 
         root.addView(section("开发贡献者"));
         LinearLayout contributors = card();
-        addContributor(contributors, "滚木", "开发贡献者",
+        addContributor(contributors, "gunmu", "滚木", "开发贡献者",
                 R.drawable.avatar_gunmu, null);
-        addContributor(contributors, "滚服", "开发贡献者",
+        addContributor(contributors, "gunfu", "滚服", "开发贡献者",
                 R.drawable.avatar_gunfu, null);
         root.addView(contributors, new LinearLayout.LayoutParams(-1, -2));
 
         root.addView(section("组件贡献者"));
         LinearLayout components = card();
-        addContributor(components, "WeKit", "Ujhhgtg",
+        addContributor(components, "Ujhhgtg/WeKit", "WeKit", "Ujhhgtg",
                 R.drawable.avatar_wekit,
                 "https://github.com/Ujhhgtg/WeKit");
-        addContributor(components, "miuix", "",
+        addContributor(components, "cwuom/WeKit", "WeKit", "cwuom",
+                R.drawable.avatar_wekit_cwuom,
+                "https://github.com/cwuom/WeKit");
+        addContributor(components, "miuix", "miuix", "",
                 R.drawable.avatar_miuix,
                 "https://github.com/compose-miuix-ui/miuix?utm_source");
-        addContributor(components, "material-components", "",
+        addContributor(components, "material-components", "material-components", "",
                 R.drawable.avatar_material_components,
                 "https://github.com/material-components/material-components-android?utm_source");
-        addContributor(components, "baka", "WeChat-LiquidGlass",
+        addContributor(components, "wechat-liquidglass", "baka", "WeChat-LiquidGlass",
                 R.drawable.avatar_baka,
                 "https://github.com/liuran001/WeChat-LiquidGlass");
-        addContributor(components, "MrSluffy", "blur-engine",
+        addContributor(components, "blur-engine", "MrSluffy", "blur-engine",
                 R.drawable.avatar_mrsluffy,
                 "https://github.com/MrSluffy/blur-engine");
-        addContributor(components, "Kyant", "Android Liquid Glass",
+        addContributor(components, "android-liquid-glass", "Kyant", "Android Liquid Glass",
                 R.drawable.avatar_kyant,
                 "https://github.com/Kyant0/AndroidLiquidGlass");
         root.addView(components, new LinearLayout.LayoutParams(-1, -2));
@@ -202,11 +205,12 @@ final class AboutPageView extends ScrollView {
         return label;
     }
 
-    private void addContributor(LinearLayout card, String name, String handle,
+    private void addContributor(LinearLayout card, String id, String title, String handle,
                                 int avatarRes, String url) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setTag(id); // stable identity; title below is display-only
         int p = dp(12);
         row.setPadding(p, dp(10), p, dp(10));
         if (url != null) {
@@ -231,7 +235,7 @@ final class AboutPageView extends ScrollView {
         LinearLayout texts = new LinearLayout(activity);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView nameView = new TextView(activity);
-        nameView.setText(name);
+        nameView.setText(title);
         nameView.setTextSize(19f);
         nameView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         nameView.setTextColor(Miuix.text(activity));

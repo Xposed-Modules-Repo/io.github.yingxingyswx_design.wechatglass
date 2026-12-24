@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -196,7 +197,8 @@ private fun MiuixAboutPage(version: String) {
                 ContributorCard(
                     listOf(
                         Contributor(
-                            name = "Paw",
+                            id = "liHeng-kairu",
+                            title = "Paw",
                             handle = "@liHeng-kairu",
                             avatar = R.drawable.avatar_paw,
                             url = "https://github.com/liHeng-kairu",
@@ -209,8 +211,8 @@ private fun MiuixAboutPage(version: String) {
             item {
                 ContributorCard(
                     listOf(
-                        Contributor("滚木", "开发贡献者", R.drawable.avatar_gunmu, null),
-                        Contributor("滚服", "开发贡献者", R.drawable.avatar_gunfu, null),
+                        Contributor("gunmu", "滚木", "开发贡献者", R.drawable.avatar_gunmu, null),
+                        Contributor("gunfu", "滚服", "开发贡献者", R.drawable.avatar_gunfu, null),
                     )
                 )
             }
@@ -220,37 +222,50 @@ private fun MiuixAboutPage(version: String) {
                 ContributorCard(
                     listOf(
                         Contributor(
-                            name = "WeKit",
+                            id = "Ujhhgtg/WeKit",
+                            title = "WeKit",
                             handle = "Ujhhgtg",
                             avatar = R.drawable.avatar_wekit,
                             url = "https://github.com/Ujhhgtg/WeKit",
                         ),
                         Contributor(
-                            name = "miuix",
+                            id = "cwuom/WeKit",
+                            title = "WeKit",
+                            handle = "cwuom",
+                            avatar = R.drawable.avatar_wekit_cwuom,
+                            url = "https://github.com/cwuom/WeKit",
+                        ),
+                        Contributor(
+                            id = "miuix",
+                            title = "miuix",
                             handle = "",
                             avatar = R.drawable.avatar_miuix,
                             url = "https://github.com/compose-miuix-ui/miuix?utm_source",
                         ),
                         Contributor(
-                            name = "material-components",
+                            id = "material-components",
+                            title = "material-components",
                             handle = "",
                             avatar = R.drawable.avatar_material_components,
                             url = "https://github.com/material-components/material-components-android?utm_source",
                         ),
                         Contributor(
-                            name = "baka",
+                            id = "wechat-liquidglass",
+                            title = "baka",
                             handle = "WeChat-LiquidGlass",
                             avatar = R.drawable.avatar_baka,
                             url = "https://github.com/liuran001/WeChat-LiquidGlass",
                         ),
                         Contributor(
-                            name = "MrSluffy",
+                            id = "blur-engine",
+                            title = "MrSluffy",
                             handle = "blur-engine",
                             avatar = R.drawable.avatar_mrsluffy,
                             url = "https://github.com/MrSluffy/blur-engine",
                         ),
                         Contributor(
-                            name = "Kyant",
+                            id = "android-liquid-glass",
+                            title = "Kyant",
                             handle = "Android Liquid Glass",
                             avatar = R.drawable.avatar_kyant,
                             url = "https://github.com/Kyant0/AndroidLiquidGlass",
@@ -276,7 +291,9 @@ private fun MiuixAboutPage(version: String) {
 }
 
 private data class Contributor(
-    val name: String,
+    // Stable identity used by data/composition; title is display-only.
+    val id: String,
+    val title: String,
     val handle: String,
     val avatar: Int,
     val url: String?,
@@ -287,52 +304,54 @@ private fun ContributorCard(items: List<Contributor>) {
     val uriHandler = LocalUriHandler.current
     Card(insideMargin = PaddingValues(8.dp)) {
         items.forEach { item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (item.url != null) {
-                            Modifier.clickable { uriHandler.openUri(item.url) }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(
-                    painter = painterResource(item.avatar),
-                    contentDescription = null,
+            key(item.id) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 14.dp),
+                        .fillMaxWidth()
+                        .then(
+                            if (item.url != null) {
+                                Modifier.clickable { uriHandler.openUri(item.url) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = item.name,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MiuixTheme.colorScheme.onBackground,
+                    Image(
+                        painter = painterResource(item.avatar),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape),
                     )
-                    if (item.handle.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 14.dp),
+                    ) {
                         Text(
-                            text = item.handle,
-                            fontSize = 13.sp,
+                            text = item.title,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onBackground,
+                        )
+                        if (item.handle.isNotEmpty()) {
+                            Text(
+                                text = item.handle,
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        }
+                    }
+                    if (item.url != null) {
+                        Text(
+                            text = "›",
+                            fontSize = 28.sp,
                             color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp),
                         )
                     }
-                }
-                if (item.url != null) {
-                    Text(
-                        text = "›",
-                        fontSize = 28.sp,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                        modifier = Modifier.padding(horizontal = 6.dp),
-                    )
                 }
             }
         }

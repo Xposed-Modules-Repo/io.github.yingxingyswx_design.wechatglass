@@ -79,6 +79,7 @@
 | 组件 | 作者 / 组织 | 仓库 | 许可 |
 |---|---|---|---|
 | WeKit | Ujhhgtg | <https://github.com/Ujhhgtg/WeKit> | GPL-3.0 |
+| WeKit | cwuom | <https://github.com/cwuom/WeKit> | GPL-3.0 |
 | Miuix | compose-miuix-ui / YuKongA | <https://github.com/compose-miuix-ui/miuix?utm_source> | Apache-2.0 |
 | Material Components | Google / material-components | <https://github.com/material-components/material-components-android?utm_source> | Apache-2.0 |
 | WeChat-LiquidGlass | baka / liuran001 | <https://github.com/liuran001/WeChat-LiquidGlass> | MIT |
@@ -88,7 +89,7 @@
 第三方组件的完整许可与版权声明见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-特别感谢 [WeKit](https://github.com/Ujhhgtg/WeKit) 提供的消息数据层、实时监听与原生发送/删除参考实现。
+特别感谢 [WeKit（维护版）](https://github.com/Ujhhgtg/WeKit) 与 [WeKit（上游原版）](https://github.com/cwuom/WeKit) 提供的消息数据层、实时监听与原生发送/删除参考实现。
 
 ## 开源协议
 

@@ -336,7 +336,7 @@ ChattingUI（或 LauncherUI 内嵌聊天）
 
 本项目自身使用 GPL-3.0。第三方组件及许可：
 
-- WeKit（GPL-3.0）：<https://github.com/Ujhhgtg/WeKit>
+- WeKit（GPL-3.0）：<https://github.com/Ujhhgtg/WeKit>、<https://github.com/cwuom/WeKit>
 - Miuix（Apache-2.0）：<https://github.com/compose-miuix-ui/miuix?utm_source>
 - Material Components（Apache-2.0）：<https://github.com/material-components/material-components-android?utm_source>
 - WeChat-LiquidGlass（MIT）：<https://github.com/liuran001/WeChat-LiquidGlass>

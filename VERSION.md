@@ -11,7 +11,7 @@
 ## 1.4.2 变更
 
 - 项目开源协议由 Apache-2.0 改为 GPL-3.0。
-- 关于页组件贡献者新增 WeKit（`https://github.com/Ujhhgtg/WeKit`），组件贡献者头像统一圆形裁剪。
+- 关于页组件贡献者新增 WeKit（`https://github.com/Ujhhgtg/WeKit` 与 `https://github.com/cwuom/WeKit` 两个版本），组件贡献者头像统一圆形裁剪。
 - 保持旧版 1.3.14 / 1.4.0 / 1.4.1 Release 不删除。
 
 # 微信NewUI v1.4.1

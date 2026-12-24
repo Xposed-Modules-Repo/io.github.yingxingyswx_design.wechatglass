@@ -76,8 +76,9 @@ keep the Apache-2.0 attribution header. The full license is available at
 
 ## WeKit
 
-- Project: <https://github.com/Ujhhgtg/WeKit>
-- Author / Organization: Ujhhgtg
+- Project (maintained): <https://github.com/Ujhhgtg/WeKit>
+- Upstream: <https://github.com/cwuom/WeKit>
+- Authors / Organizations: Ujhhgtg; cwuom
 - License: GNU General Public License v3.0 (see [LICENSE](LICENSE))
 
 WeKit is acknowledged with thanks as a reference implementation for the
