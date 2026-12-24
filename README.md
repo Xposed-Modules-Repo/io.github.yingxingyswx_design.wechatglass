@@ -74,12 +74,22 @@
 .\build.ps1 -DebugSigning
 ```
 
-## 特别鸣谢
+## 组件贡献者
 
-- [liuran001/WeChat-LiquidGlass](https://github.com/liuran001/WeChat-LiquidGlass)（MIT）：
-  底部导航栏液态玻璃、水滴拖拽与弹簧动效。本模块的 `liquidtab` 包由该项目移植/改编，
-  并按 MIT 许可保留版权与许可声明，完整许可见
-  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+| 组件 | 作者 / 组织 | 仓库 | 许可 |
+|---|---|---|---|
+| Miuix | compose-miuix-ui / YuKongA | <https://github.com/compose-miuix-ui/miuix?utm_source> | Apache-2.0 |
+| Material Components | Google / material-components | <https://github.com/material-components/material-components-android?utm_source> | Apache-2.0 |
+| WeChat-LiquidGlass | baka / liuran001 | <https://github.com/liuran001/WeChat-LiquidGlass> | MIT |
+| blur-engine | MrSluffy | <https://github.com/MrSluffy/blur-engine> | Apache-2.0 |
+| AndroidLiquidGlass | Kyant | <https://github.com/Kyant0/AndroidLiquidGlass> | Apache-2.0 |
+
+第三方组件的完整许可与版权声明见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 开源协议
+
+本项目使用 [Apache License 2.0](LICENSE)。
 
 ## 已知问题
 
