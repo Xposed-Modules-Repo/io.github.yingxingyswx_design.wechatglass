@@ -1,30 +1,37 @@
 package com.wechatglass;
 
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
 import android.widget.TextView;
 
-public class SettingsActivity extends Activity {
+import com.wechatglass.liquidnav.LiquidBottomNavView;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import io.github.yingxingyswx_design.wechatglass.R;
+
+public class SettingsActivity extends ComponentActivity {
 
     private static final String PREFS = "settings";
-    private static final String KEY_GLASS = "glass_enabled";
-    private static final String KEY_WALLPAPER = "wallpaper_uri";
     private static final String KEY_NATIVE = "native_list";
     private static final String KEY_AUTO_CONFLICT = "auto_disable_original";
     private static final String KEY_MONET = "color_monet";
@@ -33,10 +40,17 @@ public class SettingsActivity extends Activity {
     private static final int DEFAULT_SEED = 0xFF07C160;
     private static final int[] SEED_COLORS = {
             0xFF07C160, 0xFF1A73E8, 0xFF6750A4, 0xFFFF7A00,
-            0xFFE53935, 0xFF00A6A6, 0xFFE91E63, 0xFFF2B600
+            0xFFE53935, 0xFF00A6A6, 0xFFE91E63, 0xFFF2B600,
+            0xFF9E9E9E, 0xFF40E0D0
     };
     private static final String[] SEED_NAMES = {
-            "微信绿", "蓝", "紫", "橙", "红", "青", "粉", "琥珀"
+            "微信绿", "蓝", "紫", "橙", "红", "青", "粉", "琥珀", "灰", "绿松石"
+    };
+    /** Glass-bubble tint: the theme palette plus gray and turquoise. */
+    private static final int[] GLASS_TINT_COLORS = {
+            0xFF07C160, 0xFF1A73E8, 0xFF6750A4, 0xFFFF7A00,
+            0xFFE53935, 0xFF00A6A6, 0xFFE91E63, 0xFFF2B600,
+            0xFF9E9E9E, 0xFF40E0D0, 0xFFE0E0E0, 0xFFFFFFFF
     };
     private static final String ACTION = "com.wechatglass.CONFIG";
     private static final String ACTION_QUERY = "com.wechatglass.QUERY";
@@ -46,7 +60,6 @@ public class SettingsActivity extends Activity {
             "液态玻璃导航栏模块（" + ConflictGuard.ORIGINAL + "）";
 
     private TextView wallpaperHint;
-    private M3Switch glassSwitch;
     private M3Switch nativeSwitchField;
     private TextView conflictStatus;
     private M3Switch autoConflictSwitch;
@@ -62,26 +75,73 @@ public class SettingsActivity extends Activity {
     private M3Switch balanceCardSwitch;
     private M3Switch roundAvatarSwitch;
     private M3Switch mediaBubbleSwitch;
+    private M3Switch bubbleTailSwitch;
+    private M3Switch chatTextWhiteSwitch;
+    private M3Switch redPacketIconSwitch;
+    private M3Switch bubbleGlassSwitch;
+    private M3Switch unifiedListSwitch;
+    private M3Switch bubbleGlassTintSwitch;
+    private M3Switch bubbleNoRimSwitch;
+    private M3Switch stickerRoundSwitch;
+    private LinearLayout tintSwatchRow;
+    private android.widget.HorizontalScrollView tintScroll;
+    private M3Switch bubbleStyleSwitch;
+    private LinearLayout bubbleColorRow;
     private LinearLayout swatchRow;
     private int selectedSeed = DEFAULT_SEED;
+
+    private static final String SECTION_TAG_PREFIX = "wechatglass-section:";
+    private static final String PAGE_TAG_PREFIX = "wechatglass-page:";
+    private static final int PAGE_GLASS = 0;
+    private static final int PAGE_MATERIAL = 1;
+    private static final int PAGE_OTHER = 2;
+    private static final int PAGE_ABOUT = 3;
+
+    private View[] pages;
+    private LiquidBottomNavView navView;
+    private int currentPage;
 
     // New keys live in the module's own prefs and are mirrored to WeChat's prefs
     // through the config broadcast (same channel as the rest of the settings).
     private static final String KEY_ROUND_AVATAR = "round_avatar";
     private static final String KEY_MEDIA_BUBBLE = "media_bubble";
+    private static final String KEY_BUBBLE_TAIL = "bubble_tail";
+    private static final String KEY_CHAT_TEXT_WHITE = "chat_text_white";
+    private static final String KEY_RED_PACKET_ICON = "red_packet_icon";
+    private static final String KEY_BUBBLE_GLASS = "bubble_glass";
+    private static final String KEY_BUBBLE_GLASS_TINT = "bubble_glass_tint";
+    private static final String KEY_BUBBLE_NO_RIM = "bubble_no_rim";
+    private static final String KEY_BUBBLE_GLASS_TINT_COLOR = "bubble_glass_tint_color";
+    private static final String KEY_STICKER_ROUND = "sticker_round";
+    private static final String KEY_BUBBLE_STYLE = "bubble_style";
+    private static final String KEY_BUBBLE_COLOR = "bubble_color";
+    private static final String KEY_GLASS_BLUR = "glass_blur_dp";
+    private static final String KEY_GLASS_REFRACTION = "glass_refraction_dp";
+    private static final String KEY_GLASS_AMOUNT = "glass_amount_pct";
+    private static final String KEY_GLASS_WASH = "glass_wash_alpha";
+    private static final String KEY_GLASS_SATURATION = "glass_saturation_pct";
     private static final String KEY_BALANCE_CARD = "balance_card";
+    static final String KEY_UNIFIED_LIST = "unified_list";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Miuix.migrate(this);
 
         com.wechatglass.m3.M3ColorScheme scheme =
                 com.wechatglass.m3.M3ColorScheme.forContext(this);
-        int bg = scheme.surface;
-        int card = scheme.surfaceContainerLow;
-        int onBg = scheme.onSurface;
-        int onVar = scheme.onSurfaceVariant;
-        int barColor = scheme.primary;
+        boolean night = Miuix.dark(this);
+        boolean miuix = Miuix.enabled(this);
+        int bg = Miuix.background(this);
+        int card = Miuix.card(this);
+        int onBg = Miuix.text(this);
+        int onVar = Miuix.secondary(this);
+        int barColor = miuix ? bg : scheme.primary;
+        // The window background shows through the transparent status bar; without
+        // this the theme's light window background paints a white strip in dark
+        // mode.
+        getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(bg));
         // Transparent status bar: the page is laid out underneath it and the
         // content gets a matching top inset, so the system bar shows the page
         // background instead of an opaque block.
@@ -96,18 +156,14 @@ public class SettingsActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 26) {
             lightFlags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
-        getWindow().getDecorView().setSystemUiVisibility(scheme.dark ? 0 : lightFlags);
+        getWindow().getDecorView().setSystemUiVisibility(night ? 0 : lightFlags);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(bg);
-
-        LinearLayout root = new LinearLayout(this);
+        // Build all setting rows into a temporary root first. The section headers
+        // carry a tag, so the finished blocks can be routed into the four pages
+        // (液态玻璃 / Material Design / 其他 / 关于) without duplicating the
+        // builder code below.
+        LinearLayout root = miuix ? new MiuixSectionLayout(this) : new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
-        root.setPadding(pad, dp(28) + statusBarHeight(), pad, dp(28));
-        scroll.addView(root);
-        scroll.setClipToPadding(false);
-        setContentView(scroll);
 
         TextView versionLabel = new TextView(this);
         versionLabel.setText("WeChat-NewUI  " + moduleVersion());
@@ -116,38 +172,23 @@ public class SettingsActivity extends Activity {
                 "monospace", android.graphics.Typeface.NORMAL));
         versionLabel.setTextColor(onVar);
         versionLabel.setPadding(dp(2), 0, dp(2), dp(8));
+        versionLabel.setOnClickListener(v -> onVersionTap());
+        versionLabel.setTag(PAGE_TAG_PREFIX + PAGE_OTHER);
         root.addView(versionLabel, lp(-1, -2, 0, 0));
-
-        TextView disclaimer = new TextView(this);
-        disclaimer.setText("本模块造成的任何后果，本模块开发者概不负责");
-        disclaimer.setTextSize(20f);
-        disclaimer.setTypeface(android.graphics.Typeface.create(
-                "sans-serif-medium", android.graphics.Typeface.BOLD));
-        disclaimer.setTextColor(scheme.error);
-        disclaimer.setPadding(dp(2), dp(2), dp(2), dp(6));
-        root.addView(disclaimer, lp(-1, -2, 0, 0));
-
-        TextView banner = new TextView(this);
-        banner.setText("非液态玻璃选项需要微信运行时动态注入！");
-        banner.setTextSize(17f);
-        banner.setTypeface(android.graphics.Typeface.create(
-                "sans-serif-medium", android.graphics.Typeface.NORMAL));
-        banner.setTextColor(scheme.error);
-        banner.setPadding(dp(2), dp(4), dp(2), dp(2));
-        root.addView(banner, lp(-1, -2, 0, 0));
-
 
         TextView title = new TextView(this);
         title.setText("液态玻璃");
         title.setTextSize(30f);
         title.setTextColor(onBg);
         title.setGravity(Gravity.START);
+        title.setTag(PAGE_TAG_PREFIX + PAGE_GLASS);
         root.addView(title, lp(-1, -2, 0, dp(4)));
 
         TextView sub = new TextView(this);
         sub.setText("外观与效果");
         sub.setTextSize(14f);
         sub.setTextColor(onVar);
+        sub.setTag(PAGE_TAG_PREFIX + PAGE_GLASS);
         root.addView(sub, lp(-1, -2, 0, dp(24)));
 
         buildStatusCard(root, card, onBg, onVar);
@@ -157,13 +198,13 @@ public class SettingsActivity extends Activity {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        Button stopButton = new Button(this);
+        Button stopButton = newSettingsButton(true);
         stopButton.setText("强制停止微信");
         stopButton.setAllCaps(false);
         stopButton.setTextSize(15f);
         stopButton.setOnClickListener(v -> forceStopWeChat());
         styleButton(stopButton, true);
-        Button openButton = new Button(this);
+        Button openButton = newSettingsButton(false);
         openButton.setText("打开微信");
         openButton.setAllCaps(false);
         openButton.setTextSize(15f);
@@ -175,31 +216,71 @@ public class SettingsActivity extends Activity {
         actions.addView(openButton, new LinearLayout.LayoutParams(0, dp(72), 1f));
         root.addView(actions, lp(-1, -2, 0, dp(8)));
 
-        // 3. 液态玻璃总开关
-        root.addView(section("液态玻璃", card, onBg, onVar));
+        // 会话分类（放在「其他」页，原生与 Material Design 都可使用）
+        root.addView(section("会话分类", card, onBg, onVar));
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView label = new TextView(this);
-        label.setText("开启液态玻璃");
-        label.setTextSize(16f);
-        label.setTextColor(onBg);
-        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        row.addView(label, labelLp);
-        M3Switch glass = new M3Switch(this);
-        glassSwitch = glass;
-        glass.setCheckedNoAnim(getSharedPreferences(PREFS, 0).getBoolean(KEY_GLASS, true));
-        glass.setOnClickListener(v -> {
+        LinearLayout unifiedRow = new LinearLayout(this);
+        unifiedRow.setOrientation(LinearLayout.HORIZONTAL);
+        unifiedRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView unifiedLabel = new TextView(this);
+        unifiedLabel.setText("统一分组会话列表");
+        unifiedLabel.setTextSize(16f);
+        unifiedLabel.setTextColor(onBg);
+        unifiedRow.addView(unifiedLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        unifiedListSwitch = new M3Switch(this);
+        unifiedListSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_UNIFIED_LIST, false));
+        unifiedListSwitch.setOnClickListener(v -> {
             userToggled = true;
-            boolean on = !glass.isChecked();
-            glass.setChecked(on);
-            getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_GLASS, on).apply();
+            boolean on = !unifiedListSwitch.isChecked();
+            unifiedListSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_UNIFIED_LIST, on).commit();
             pushConfig();
         });
-        row.addView(glass);
-        root.addView(row, lp(-1, -2, 0, dp(8)));
+        unifiedRow.addView(unifiedListSwitch);
+        root.addView(unifiedRow, lp(-1, -2, 0, dp(8)));
+
+        TextView unifiedHint = new TextView(this);
+        unifiedHint.setText("关闭顶栏强制分类，将聊天、群聊、微信置于同一列表并用小节标题隔开。");
+        unifiedHint.setTextSize(13f);
+        unifiedHint.setTextColor(onVar);
+        root.addView(unifiedHint, lp(-1, -2, 0, dp(4)));
+
+        TextView unifiedRestartHint = new TextView(this);
+        unifiedRestartHint.setText("需要重启微信");
+        unifiedRestartHint.setTextSize(12f);
+        unifiedRestartHint.setTextColor(onVar);
+        root.addView(unifiedRestartHint, lp(-1, -2, 0, dp(4)));
+
+        // 3. 液态玻璃参数（实时生效，默认值 = 当前观感）
+        root.addView(section("液态玻璃", card, onBg, onVar));
+        TextView glassHint = new TextView(this);
+        glassHint.setText("全局参数：顶栏、底部导航、输入栏与面板同时生效");
+        glassHint.setTextSize(13f);
+        glassHint.setTextColor(onVar);
+        root.addView(glassHint, lp(-1, -2, 0, dp(4)));
+        addGlassSlider(root, onBg, "模糊", KEY_GLASS_BLUR, 0, 24, 12);
+        addGlassSlider(root, onBg, "折射半径", KEY_GLASS_REFRACTION, 10, 60, 38);
+        addGlassSlider(root, onBg, "折射强度", KEY_GLASS_AMOUNT, 50, 200, 140);
+        addGlassSlider(root, onBg, "玻璃染色浓度", KEY_GLASS_WASH, 0, 160, 51);
+        Button resetGlass = newSettingsButton(false);
+        resetGlass.setText("复原默认参数");
+        resetGlass.setAllCaps(false);
+        resetGlass.setTextSize(15f);
+        resetGlass.setOnClickListener(v -> {
+            getSharedPreferences(PREFS, 0).edit()
+                    .putInt(KEY_GLASS_BLUR, 12)
+                    .putInt(KEY_GLASS_REFRACTION, 38)
+                    .putInt(KEY_GLASS_AMOUNT, 140)
+                    .putInt(KEY_GLASS_WASH, 51)
+                    .apply();
+            pushConfig();
+            recreate();
+        });
+        styleButton(resetGlass, false);
+        root.addView(resetGlass, lp(-1, dp(52), 0, dp(8)));
 
         // 4. 聊天壁纸：已改为自动跟随微信自身的聊天背景，手动选择保留但禁用。
         root.addView(section("聊天页液态玻璃背景壁纸", card, onBg, onVar));
@@ -210,68 +291,69 @@ public class SettingsActivity extends Activity {
         wallpaperHint.setText("已自动跟随微信聊天背景，无需手动选择");
         root.addView(wallpaperHint, lp(-1, -2, 0, dp(8)));
 
-        Button pick = new Button(this);
-        pick.setText("选择壁纸（已停用）");
-        pick.setAllCaps(false);
-        pick.setTextSize(16f);
-        pick.setEnabled(false);
-        pick.setAlpha(0.4f);
-        styleButton(pick, false);
-        pick.setAlpha(0.4f);
-        root.addView(pick, lp(-1, dp(72), 0, dp(8)));
+        // 聊天文字颜色（默认关闭 = 微信原生黑色）
+        root.addView(section("聊天文字", card, onBg, onVar));
 
-        // 5-8. Material Design 相关
-        root.addView(section("Material Design", card, onBg, onVar));
-
-        LinearLayout nativeRow = new LinearLayout(this);
-        nativeRow.setOrientation(LinearLayout.HORIZONTAL);
-        nativeRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView nativeLabel = new TextView(this);
-        nativeLabel.setText("开启 Material Design（实验）");
-        nativeLabel.setTextSize(16f);
-        nativeLabel.setTextColor(onBg);
-        nativeRow.addView(nativeLabel, new LinearLayout.LayoutParams(0,
+        LinearLayout whiteTextRow = new LinearLayout(this);
+        whiteTextRow.setOrientation(LinearLayout.HORIZONTAL);
+        whiteTextRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView whiteTextLabel = new TextView(this);
+        whiteTextLabel.setText("聊天文字强制白色");
+        whiteTextLabel.setTextSize(16f);
+        whiteTextLabel.setTextColor(onBg);
+        whiteTextRow.addView(whiteTextLabel, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        M3Switch nativeSwitch = new M3Switch(this);
-        nativeSwitchField = nativeSwitch;
-        // Checked = Material Design (custom list); unchecked = WeChat native.
-        nativeSwitch.setCheckedNoAnim(!getSharedPreferences(PREFS, 0)
-                .getBoolean(KEY_NATIVE, true));
-        nativeSwitch.setOnClickListener(v -> {
+        chatTextWhiteSwitch = new M3Switch(this);
+        chatTextWhiteSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_CHAT_TEXT_WHITE, false));
+        chatTextWhiteSwitch.setOnClickListener(v -> {
             userToggled = true;
-            boolean on = !nativeSwitch.isChecked();
-            nativeSwitch.setChecked(on);
+            boolean on = !chatTextWhiteSwitch.isChecked();
+            chatTextWhiteSwitch.setChecked(on);
             getSharedPreferences(PREFS, 0).edit()
-                    .putBoolean(KEY_NATIVE, !on).apply();
+                    .putBoolean(KEY_CHAT_TEXT_WHITE, on).commit();
+            pushConfig();
+        });
+        whiteTextRow.addView(chatTextWhiteSwitch);
+        root.addView(whiteTextRow, lp(-1, -2, 0, dp(8)));
+
+        // 消息气泡：总开关 + 颜色色卡（与玻璃染色同一套调色板）
+        root.addView(section("消息气泡", card, onBg, onVar));
+
+        LinearLayout bubbleStyleRow = new LinearLayout(this);
+        bubbleStyleRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleStyleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bubbleStyleLabel = new TextView(this);
+        bubbleStyleLabel.setText("启用消息气泡样式");
+        bubbleStyleLabel.setTextSize(16f);
+        bubbleStyleLabel.setTextColor(onBg);
+        bubbleStyleRow.addView(bubbleStyleLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bubbleStyleSwitch = new M3Switch(this);
+        bubbleStyleSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_BUBBLE_STYLE, false));
+        bubbleStyleSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !bubbleStyleSwitch.isChecked();
+            bubbleStyleSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_BUBBLE_STYLE, on).commit();
             updateM3GatedSwitches();
+            updateTintSwatchEnabled();
             pushConfig();
         });
-        nativeRow.addView(nativeSwitch);
-        root.addView(nativeRow, lp(-1, -2, 0, dp(8)));
+        bubbleStyleRow.addView(bubbleStyleSwitch);
+        root.addView(bubbleStyleRow, lp(-1, -2, 0, dp(8)));
 
-        // 6. 开启圆形头像
-        LinearLayout roundAvatarRow = new LinearLayout(this);
-        roundAvatarRow.setOrientation(LinearLayout.HORIZONTAL);
-        roundAvatarRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView roundAvatarLabel = new TextView(this);
-        roundAvatarLabel.setText("开启圆形头像");
-        roundAvatarLabel.setTextSize(16f);
-        roundAvatarLabel.setTextColor(onBg);
-        roundAvatarRow.addView(roundAvatarLabel, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        roundAvatarSwitch = new M3Switch(this);
-        roundAvatarSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
-                .getBoolean(KEY_ROUND_AVATAR, false));
-        roundAvatarSwitch.setOnClickListener(v -> {
-            userToggled = true;
-            boolean on = !roundAvatarSwitch.isChecked();
-            roundAvatarSwitch.setChecked(on);
-            getSharedPreferences(PREFS, 0).edit()
-                    .putBoolean(KEY_ROUND_AVATAR, on).commit();
-            pushConfig();
-        });
-        roundAvatarRow.addView(roundAvatarSwitch);
-        root.addView(roundAvatarRow, lp(-1, -2, 0, dp(8)));
+        bubbleColorRow = new LinearLayout(this);
+        bubbleColorRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleColorRow.setPadding(dp(2), dp(2), dp(2), dp(2));
+        android.widget.HorizontalScrollView bubbleColorScroll =
+                new android.widget.HorizontalScrollView(this);
+        bubbleColorScroll.setHorizontalScrollBarEnabled(false);
+        bubbleColorScroll.addView(bubbleColorRow);
+        root.addView(bubbleColorScroll, lp(-1, dp(48), 0, dp(8)));
+        refreshBubbleColorSwatches();
 
         // 7. 媒体和表情包使用消息气泡
         LinearLayout mediaBubbleRow = new LinearLayout(this);
@@ -297,8 +379,115 @@ public class SettingsActivity extends Activity {
         mediaBubbleRow.addView(mediaBubbleSwitch);
         root.addView(mediaBubbleRow, lp(-1, -2, 0, dp(8)));
 
+        // 7.5 消息气泡小尾巴（默认关闭：纯圆角矩形）
+        LinearLayout bubbleTailRow = new LinearLayout(this);
+        bubbleTailRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleTailRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bubbleTailLabel = new TextView(this);
+        bubbleTailLabel.setText("消息气泡添加小尾巴");
+        bubbleTailLabel.setTextSize(16f);
+        bubbleTailLabel.setTextColor(onBg);
+        bubbleTailRow.addView(bubbleTailLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bubbleTailSwitch = new M3Switch(this);
+        bubbleTailSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_BUBBLE_TAIL, false));
+        bubbleTailSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !bubbleTailSwitch.isChecked();
+            bubbleTailSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_BUBBLE_TAIL, on).commit();
+            pushConfig();
+        });
+        bubbleTailRow.addView(bubbleTailSwitch);
+        root.addView(bubbleTailRow, lp(-1, -2, 0, dp(8)));
+
+        // 7.7 液态玻璃消息气泡（实验，默认关闭）
+        LinearLayout bubbleGlassRow = new LinearLayout(this);
+        bubbleGlassRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleGlassRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bubbleGlassLabel = new TextView(this);
+        bubbleGlassLabel.setText("液态玻璃消息气泡");
+        bubbleGlassLabel.setTextSize(16f);
+        bubbleGlassLabel.setTextColor(onBg);
+        bubbleGlassRow.addView(bubbleGlassLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bubbleGlassSwitch = new M3Switch(this);
+        bubbleGlassSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_BUBBLE_GLASS, false));
+        bubbleGlassSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !bubbleGlassSwitch.isChecked();
+            bubbleGlassSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_BUBBLE_GLASS, on).commit();
+            updateM3GatedSwitches();
+            updateTintSwatchEnabled();
+            pushConfig();
+        });
+        bubbleGlassRow.addView(bubbleGlassSwitch);
+        root.addView(bubbleGlassRow, lp(-1, -2, 0, dp(8)));
+
+        LinearLayout bubbleGlassTintRow = new LinearLayout(this);
+        bubbleGlassTintRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleGlassTintRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bubbleGlassTintLabel = new TextView(this);
+        bubbleGlassTintLabel.setText("液态玻璃消息气泡玻璃染色");
+        bubbleGlassTintLabel.setTextSize(16f);
+        bubbleGlassTintLabel.setTextColor(onBg);
+        bubbleGlassTintRow.addView(bubbleGlassTintLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bubbleGlassTintSwitch = new M3Switch(this);
+        bubbleGlassTintSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_BUBBLE_GLASS_TINT, true));
+        bubbleGlassTintSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !bubbleGlassTintSwitch.isChecked();
+            bubbleGlassTintSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_BUBBLE_GLASS_TINT, on).commit();
+            updateTintSwatchEnabled();
+            pushConfig();
+        });
+        bubbleGlassTintRow.addView(bubbleGlassTintSwitch);
+        root.addView(bubbleGlassTintRow, lp(-1, -2, 0, dp(8)));
+
+        tintSwatchRow = new LinearLayout(this);
+        tintSwatchRow.setOrientation(LinearLayout.HORIZONTAL);
+        tintSwatchRow.setPadding(dp(2), dp(2), dp(2), dp(2));
+        tintScroll = new android.widget.HorizontalScrollView(this);
+        tintScroll.setHorizontalScrollBarEnabled(false);
+        tintScroll.addView(tintSwatchRow);
+        root.addView(tintScroll, lp(-1, dp(48), 0, dp(8)));
+        refreshGlassTintSwatches();
+        updateTintSwatchEnabled();
+
+        LinearLayout bubbleNoRimRow = new LinearLayout(this);
+        bubbleNoRimRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleNoRimRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bubbleNoRimLabel = new TextView(this);
+        bubbleNoRimLabel.setText("去掉消息气泡描边");
+        bubbleNoRimLabel.setTextSize(16f);
+        bubbleNoRimLabel.setTextColor(onBg);
+        bubbleNoRimRow.addView(bubbleNoRimLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bubbleNoRimSwitch = new M3Switch(this);
+        bubbleNoRimSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_BUBBLE_NO_RIM, false));
+        bubbleNoRimSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !bubbleNoRimSwitch.isChecked();
+            bubbleNoRimSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_BUBBLE_NO_RIM, on).commit();
+            pushConfig();
+        });
+        bubbleNoRimRow.addView(bubbleNoRimSwitch);
+        root.addView(bubbleNoRimRow, lp(-1, -2, 0, dp(8)));
+
         TextView gatedHint = new TextView(this);
-        gatedHint.setText("圆形头像、媒体气泡与每条消息时间需先开启 Material Design，否则不可用。");
+        gatedHint.setText("以上选项均可在原生微信列表下使用；仅「余额卡片」需要开启 Material Design。");
         gatedHint.setTextSize(13f);
         gatedHint.setTextColor(onVar);
         root.addView(gatedHint, lp(-1, -2, 0, dp(10)));
@@ -333,7 +522,108 @@ public class SettingsActivity extends Activity {
         messageTimeHint.setTextColor(onVar);
         root.addView(messageTimeHint, lp(-1, -2, 0, dp(16)));
 
+        // 小功能：表情包与头像等
+        root.addView(section("小功能", card, onBg, onVar));
+
+        LinearLayout stickerRoundRow = new LinearLayout(this);
+        stickerRoundRow.setOrientation(LinearLayout.HORIZONTAL);
+        stickerRoundRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView stickerRoundLabel = new TextView(this);
+        stickerRoundLabel.setText("表情包圆角");
+        stickerRoundLabel.setTextSize(16f);
+        stickerRoundLabel.setTextColor(onBg);
+        stickerRoundRow.addView(stickerRoundLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        stickerRoundSwitch = new M3Switch(this);
+        stickerRoundSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_STICKER_ROUND, false));
+        stickerRoundSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !stickerRoundSwitch.isChecked();
+            stickerRoundSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_STICKER_ROUND, on).commit();
+            pushConfig();
+        });
+        stickerRoundRow.addView(stickerRoundSwitch);
+        root.addView(stickerRoundRow, lp(-1, -2, 0, dp(8)));
+
+        LinearLayout roundAvatarRow = new LinearLayout(this);
+        roundAvatarRow.setOrientation(LinearLayout.HORIZONTAL);
+        roundAvatarRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView roundAvatarLabel = new TextView(this);
+        roundAvatarLabel.setText("开启圆形头像");
+        roundAvatarLabel.setTextSize(16f);
+        roundAvatarLabel.setTextColor(onBg);
+        roundAvatarRow.addView(roundAvatarLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        roundAvatarSwitch = new M3Switch(this);
+        roundAvatarSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_ROUND_AVATAR, false));
+        roundAvatarSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !roundAvatarSwitch.isChecked();
+            roundAvatarSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_ROUND_AVATAR, on).commit();
+            pushConfig();
+        });
+        roundAvatarRow.addView(roundAvatarSwitch);
+        root.addView(roundAvatarRow, lp(-1, -2, 0, dp(8)));
+
+        LinearLayout redPacketRow = new LinearLayout(this);
+        redPacketRow.setOrientation(LinearLayout.HORIZONTAL);
+        redPacketRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView redPacketLabel = new TextView(this);
+        redPacketLabel.setText("红包图标使用MD图标");
+        redPacketLabel.setTextSize(16f);
+        redPacketLabel.setTextColor(onBg);
+        redPacketRow.addView(redPacketLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        redPacketIconSwitch = new M3Switch(this);
+        redPacketIconSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_RED_PACKET_ICON, false));
+        redPacketIconSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !redPacketIconSwitch.isChecked();
+            redPacketIconSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_RED_PACKET_ICON, on).commit();
+            pushConfig();
+        });
+        redPacketRow.addView(redPacketIconSwitch);
+        root.addView(redPacketRow, lp(-1, -2, 0, dp(8)));
+
         // 开启余额卡片显示（被动采样，默认关闭，开启前二次确认）
+        // Material Design 总开关（只影响余额卡片等 MD 页面功能）
+        root.addView(section("Material Design", card, onBg, onVar));
+
+        LinearLayout nativeRow = new LinearLayout(this);
+        nativeRow.setOrientation(LinearLayout.HORIZONTAL);
+        nativeRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView nativeLabel = new TextView(this);
+        nativeLabel.setText("开启 Material Design（实验）");
+        nativeLabel.setTextSize(16f);
+        nativeLabel.setTextColor(onBg);
+        nativeRow.addView(nativeLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        M3Switch nativeSwitch = new M3Switch(this);
+        nativeSwitchField = nativeSwitch;
+        // Checked = Material Design (custom list); unchecked = WeChat native.
+        nativeSwitch.setCheckedNoAnim(!getSharedPreferences(PREFS, 0)
+                .getBoolean(KEY_NATIVE, true));
+        nativeSwitch.setOnClickListener(v -> {
+            userToggled = true;
+            boolean on = !nativeSwitch.isChecked();
+            nativeSwitch.setChecked(on);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_NATIVE, !on).apply();
+            updateM3GatedSwitches();
+            pushConfig();
+        });
+        nativeRow.addView(nativeSwitch);
+        root.addView(nativeRow, lp(-1, -2, 0, dp(8)));
+
         LinearLayout balanceRow = new LinearLayout(this);
         balanceRow.setOrientation(LinearLayout.HORIZONTAL);
         balanceRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -372,14 +662,14 @@ public class SettingsActivity extends Activity {
         monetRow.setOrientation(LinearLayout.HORIZONTAL);
         monetRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView monetLabel = new TextView(this);
-        monetLabel.setText("使用系统 Monet 取色");
+        monetLabel.setText("莫奈取色");
         monetLabel.setTextSize(16f);
         monetLabel.setTextColor(onBg);
         monetRow.addView(monetLabel, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         monetSwitch = new M3Switch(this);
         monetSwitch.setCheckedNoAnim(getSharedPreferences(PREFS, 0)
-                .getBoolean(KEY_MONET, true));
+                .getBoolean(KEY_MONET, false));
         monetSwitch.setOnClickListener(v -> {
             boolean on = !monetSwitch.isChecked();
             monetSwitch.setChecked(on);
@@ -441,7 +731,7 @@ public class SettingsActivity extends Activity {
         autoConflictRow.addView(autoConflictSwitch);
         root.addView(autoConflictRow, lp(-1, -2, 0, dp(8)));
 
-        Button conflictButton = new Button(this);
+        Button conflictButton = newSettingsButton(false);
         conflictButton.setText("检测并停用" + NAV_BAR_MODULE);
         conflictButton.setAllCaps(false);
         conflictButton.setTextSize(15f);
@@ -451,9 +741,174 @@ public class SettingsActivity extends Activity {
 
         updateM3GatedSwitches();
 
+        ScrollView glassScroll = createSettingsScroll(bg, miuix);
+        ScrollView materialScroll = createSettingsScroll(bg, miuix);
+        ScrollView otherScroll = createSettingsScroll(bg, miuix);
+        LinearLayout glassRoot = (LinearLayout) glassScroll.getChildAt(0);
+        LinearLayout materialRoot = (LinearLayout) materialScroll.getChildAt(0);
+        LinearLayout otherRoot = (LinearLayout) otherScroll.getChildAt(0);
+
+        addPageHeader(materialRoot, "Material Design", "界面与配色");
+        addPageHeader(otherRoot, "其他", "聊天、表情与运行状态");
+        routeSettingsRoot(root, glassRoot, materialRoot, otherRoot);
+
+        View glassPage = miuix
+                ? new MiuixGlassSettingsView(this, this::pushConfig)
+                : glassScroll;
+        View aboutPage = miuix
+                ? new MiuixAboutView(this, moduleVersion())
+                : new AboutPageView(this, moduleVersion());
+        pages = new View[]{glassPage, materialScroll, otherScroll, aboutPage};
+
+        FrameLayout shell = new FrameLayout(this);
+        shell.setBackgroundColor(bg);
+        shell.setClipChildren(false);
+        FrameLayout contentHost = new FrameLayout(this);
+        for (int i = 0; i < pages.length; i++) {
+            View page = pages[i];
+            contentHost.addView(page, new FrameLayout.LayoutParams(-1, -1));
+            page.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+        }
+        shell.addView(contentHost, new FrameLayout.LayoutParams(-1, -1));
+
+        int navActive = miuix ? Miuix.text(this) : scheme.primary;
+        int navInactive = miuix ? Miuix.secondary(this) : scheme.onSurfaceVariant;
+        int navAccent = miuix ? Miuix.accent(this) : scheme.primary;
+        int navContainer = miuix
+                ? (night ? 0x66121212 : 0x66FAFAFA)
+                : withAlpha(scheme.surfaceContainer, 0x66);
+        navView = new LiquidBottomNavView(this, contentHost, navActive, navInactive,
+                navAccent, navContainer, !night);
+        navView.setOnTabSelected(index -> switchPage(index));
+        FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(
+                dp(360), dp(64), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        navLp.bottomMargin = dp(16);
+        shell.addView(navView, navLp);
+        setContentView(shell);
+
+        for (View page : pages) {
+            if (page instanceof ScrollView) {
+                ((ScrollView) page).setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+                    if (navView != null) {
+                        navView.refreshBackdrop();
+                    }
+                });
+            }
+        }
+        navView.post(() -> {
+            if (navView != null) {
+                navView.refreshBackdrop();
+            }
+        });
+
+        if (getIntent().getBooleanExtra("show_about", false)) {
+            getIntent().removeExtra("show_about");
+            switchPage(PAGE_ABOUT);
+        }
+
         registerStateReceiver();
         refreshStatus();
         checkConflictAsync(false);
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (alpha << 24);
+    }
+
+    private ScrollView createSettingsScroll(int bg, boolean miuix) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(bg);
+        scroll.setClipToPadding(false);
+        if (miuix) {
+            scroll.setPadding(dp(12), statusBarHeight() + dp(12), dp(12), 0);
+        }
+        LinearLayout pageRoot = new LinearLayout(this);
+        pageRoot.setOrientation(LinearLayout.VERTICAL);
+        int pad = miuix ? dp(16) : dp(20);
+        if (miuix) {
+            pageRoot.setPadding(pad, dp(18), pad, dp(122));
+        } else {
+            pageRoot.setPadding(pad, dp(28) + statusBarHeight(), pad, dp(122));
+        }
+        scroll.addView(pageRoot);
+        return scroll;
+    }
+
+    private void addPageHeader(LinearLayout root, String titleText, String subtitleText) {
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(30f);
+        title.setTextColor(Miuix.text(this));
+        title.setGravity(Gravity.START);
+        root.addView(title, lp(-1, -2, 0, dp(4)));
+
+        TextView sub = new TextView(this);
+        sub.setText(subtitleText);
+        sub.setTextSize(14f);
+        sub.setTextColor(Miuix.secondary(this));
+        root.addView(sub, lp(-1, -2, 0, dp(24)));
+    }
+
+    private void routeSettingsRoot(LinearLayout buildRoot, LinearLayout glassRoot,
+                                   LinearLayout materialRoot, LinearLayout otherRoot) {
+        List<View> children = new ArrayList<>();
+        for (int i = 0; i < buildRoot.getChildCount(); i++) {
+            children.add(buildRoot.getChildAt(i));
+        }
+        buildRoot.removeAllViews();
+        int currentTarget = PAGE_OTHER;
+        for (View child : children) {
+            Object tag = child.getTag();
+            if (tag instanceof String) {
+                String value = (String) tag;
+                if (value.startsWith(PAGE_TAG_PREFIX)) {
+                    int page = parsePage(value.substring(PAGE_TAG_PREFIX.length()));
+                    addToPage(child, page, glassRoot, materialRoot, otherRoot);
+                    continue;
+                }
+                if (value.startsWith(SECTION_TAG_PREFIX)) {
+                    currentTarget = pageForSection(
+                            value.substring(SECTION_TAG_PREFIX.length()));
+                }
+            }
+            addToPage(child, currentTarget, glassRoot, materialRoot, otherRoot);
+        }
+    }
+
+    private void addToPage(View child, int page, LinearLayout glassRoot,
+                           LinearLayout materialRoot, LinearLayout otherRoot) {
+        LinearLayout target;
+        if (page == PAGE_GLASS) {
+            target = glassRoot;
+        } else if (page == PAGE_MATERIAL) {
+            target = materialRoot;
+        } else {
+            target = otherRoot;
+        }
+        target.addView(child);
+    }
+
+    private int parsePage(String value) {
+        try {
+            return Integer.parseInt(value);
+        } catch (Throwable ignored) {
+            return PAGE_OTHER;
+        }
+    }
+
+    private int pageForSection(String name) {
+        if ("液态玻璃".equals(name)
+                || "聊天页液态玻璃背景壁纸".equals(name)) {
+            return PAGE_GLASS;
+        }
+        if ("Material Design".equals(name)
+                || "动态色彩".equals(name)) {
+            return PAGE_MATERIAL;
+        }
+        if ("会话分类".equals(name)) {
+            return PAGE_OTHER;
+        }
+        return PAGE_OTHER;
     }
 
     private boolean userToggled;
@@ -469,6 +924,42 @@ public class SettingsActivity extends Activity {
     }
 
     /** WeChat replies with its real state, so the switches never lie. */
+    private int versionTapCount;
+    private long versionTapLast;
+
+    private void onVersionTap() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - versionTapLast > 1000L) {
+            versionTapCount = 0;
+        }
+        versionTapLast = now;
+        versionTapCount++;
+        if (versionTapCount >= 2) {
+            versionTapCount = 0;
+            showEasterEgg();
+        }
+    }
+
+    private void showEasterEgg() {
+        android.graphics.drawable.Drawable image =
+                getResources().getDrawable(R.drawable.easter_egg, getTheme());
+        if (Miuix.enabled(this)) {
+            MiuixDialogs.showEasterEgg(this, image);
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        ImageView imageView = new ImageView(this);
+        imageView.setAdjustViewBounds(true);
+        imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        imageView.setMaxHeight(dp(420));
+        imageView.setImageDrawable(image);
+        box.addView(imageView, new LinearLayout.LayoutParams(-1, -2));
+        com.wechatglass.m3.M3EDialog.show(this, null, box, "好", null,
+                null, null, null, null, false);
+    }
+
     /** Reads the version from the package manager so no generated class is needed. */
     private String moduleVersion() {
         try {
@@ -499,9 +990,6 @@ public class SettingsActivity extends Activity {
                 }
                 boolean glass = intent.getBooleanExtra("glass", true);
                 boolean nativeList = intent.getBooleanExtra("native_list", true);
-                if (glassSwitch != null) {
-                    glassSwitch.setCheckedNoAnim(glass);
-                }
                 if (nativeSwitchField != null) {
                     nativeSwitchField.setCheckedNoAnim(!nativeList);
                 }
@@ -529,11 +1017,94 @@ public class SettingsActivity extends Activity {
                     getSharedPreferences(PREFS, 0).edit()
                             .putBoolean(KEY_MEDIA_BUBBLE, mediaBubble).apply();
                 }
+                if (intent.hasExtra("bubble_tail")) {
+                    boolean tail = intent.getBooleanExtra("bubble_tail", false);
+                    if (bubbleTailSwitch != null) {
+                        bubbleTailSwitch.setCheckedNoAnim(tail);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_BUBBLE_TAIL, tail).apply();
+                }
+                if (intent.hasExtra("chat_text_white")) {
+                    boolean white = intent.getBooleanExtra("chat_text_white", false);
+                    if (chatTextWhiteSwitch != null) {
+                        chatTextWhiteSwitch.setCheckedNoAnim(white);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_CHAT_TEXT_WHITE, white).apply();
+                }
+                if (intent.hasExtra("red_packet_icon")) {
+                    boolean md = intent.getBooleanExtra("red_packet_icon", false);
+                    if (redPacketIconSwitch != null) {
+                        redPacketIconSwitch.setCheckedNoAnim(md);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_RED_PACKET_ICON, md).apply();
+                }
+                if (intent.hasExtra("bubble_glass")) {
+                    boolean on = intent.getBooleanExtra("bubble_glass", false);
+                    if (bubbleGlassSwitch != null) {
+                        bubbleGlassSwitch.setCheckedNoAnim(on);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_BUBBLE_GLASS, on).apply();
+                    updateM3GatedSwitches();
+                    updateTintSwatchEnabled();
+                }
+                if (intent.hasExtra("bubble_glass_tint")) {
+                    boolean on = intent.getBooleanExtra("bubble_glass_tint", true);
+                    if (bubbleGlassTintSwitch != null) {
+                        bubbleGlassTintSwitch.setCheckedNoAnim(on);
+                    }
+                    updateTintSwatchEnabled();
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_BUBBLE_GLASS_TINT, on).apply();
+                }
+                if (intent.hasExtra("bubble_no_rim")) {
+                    boolean on = intent.getBooleanExtra("bubble_no_rim", false);
+                    if (bubbleNoRimSwitch != null) {
+                        bubbleNoRimSwitch.setCheckedNoAnim(on);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_BUBBLE_NO_RIM, on).apply();
+                }
+                if (intent.hasExtra("bubble_style")) {
+                    boolean on = intent.getBooleanExtra("bubble_style", false);
+                    if (bubbleStyleSwitch != null) {
+                        bubbleStyleSwitch.setCheckedNoAnim(on);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_BUBBLE_STYLE, on).apply();
+                    updateM3GatedSwitches();
+                    updateTintSwatchEnabled();
+                }
+                if (intent.hasExtra("bubble_color")) {
+                    int color = intent.getIntExtra("bubble_color", 0xFF07C160);
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putInt(KEY_BUBBLE_COLOR, color).apply();
+                    refreshBubbleColorSwatches();
+                }
+                if (intent.hasExtra("sticker_round")) {
+                    boolean on = intent.getBooleanExtra("sticker_round", false);
+                    if (stickerRoundSwitch != null) {
+                        stickerRoundSwitch.setCheckedNoAnim(on);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_STICKER_ROUND, on).apply();
+                }
+                if (intent.hasExtra("unified_list")) {
+                    boolean unified = intent.getBooleanExtra("unified_list", false);
+                    if (unifiedListSwitch != null) {
+                        unifiedListSwitch.setCheckedNoAnim(unified);
+                    }
+                    getSharedPreferences(PREFS, 0).edit()
+                            .putBoolean(KEY_UNIFIED_LIST, unified).apply();
+                }
                 updateM3GatedSwitches();
                 if (!intent.hasExtra("color_monet") && !intent.hasExtra("color_seed")) {
                     return;
                 }
-                boolean monet = intent.getBooleanExtra("color_monet", true);
+                boolean monet = intent.getBooleanExtra("color_monet", false);
                 int seed = intent.getIntExtra("color_seed", DEFAULT_SEED);
                 boolean changed = selectedSeed != seed
                         || (monetSwitch != null && monetSwitch.isChecked() != monet);
@@ -568,6 +1139,7 @@ public class SettingsActivity extends Activity {
         } else {
             hasResumed = true;
         }
+        UpdateChecker.maybeAutoCheck(this);
     }
 
     @Override
@@ -587,7 +1159,7 @@ public class SettingsActivity extends Activity {
         try {
             Intent intent = new Intent(ACTION);
             intent.setPackage("com.tencent.mm");
-            intent.putExtra("glass", glassSwitch == null || glassSwitch.isChecked());
+            intent.putExtra("glass", true);
             intent.putExtra("native_list",
                     !(nativeSwitchField != null && nativeSwitchField.isChecked()));
             intent.putExtra("color_monet",
@@ -599,24 +1171,136 @@ public class SettingsActivity extends Activity {
                     roundAvatarSwitch != null && roundAvatarSwitch.isChecked());
             intent.putExtra("media_bubble",
                     mediaBubbleSwitch != null && mediaBubbleSwitch.isChecked());
+            intent.putExtra("bubble_tail",
+                    bubbleTailSwitch != null && bubbleTailSwitch.isChecked());
+            intent.putExtra("chat_text_white",
+                    chatTextWhiteSwitch != null && chatTextWhiteSwitch.isChecked());
+            intent.putExtra("red_packet_icon",
+                    redPacketIconSwitch != null && redPacketIconSwitch.isChecked());
+            intent.putExtra("bubble_glass",
+                    bubbleGlassSwitch != null && bubbleGlassSwitch.isChecked());
+            intent.putExtra("bubble_glass_tint",
+                    bubbleGlassTintSwitch != null && bubbleGlassTintSwitch.isChecked());
+            intent.putExtra("bubble_no_rim",
+                    bubbleNoRimSwitch != null && bubbleNoRimSwitch.isChecked());
+            intent.putExtra("bubble_glass_tint_color",
+                    getSharedPreferences(PREFS, 0)
+                            .getInt(KEY_BUBBLE_GLASS_TINT_COLOR, 0xFF07C160));
+            intent.putExtra("sticker_round",
+                    stickerRoundSwitch != null && stickerRoundSwitch.isChecked());
+            intent.putExtra("bubble_style",
+                    bubbleStyleSwitch != null && bubbleStyleSwitch.isChecked());
+            intent.putExtra("bubble_color",
+                    getSharedPreferences(PREFS, 0)
+                            .getInt(KEY_BUBBLE_COLOR, 0xFF07C160));
+            android.content.SharedPreferences glassPrefs = getSharedPreferences(PREFS, 0);
+            intent.putExtra("glass_blur_dp", glassPrefs.getInt(KEY_GLASS_BLUR, 12));
+            intent.putExtra("glass_refraction_dp",
+                    glassPrefs.getInt(KEY_GLASS_REFRACTION, 38));
+            intent.putExtra("glass_amount_pct", glassPrefs.getInt(KEY_GLASS_AMOUNT, 140));
+            intent.putExtra("glass_wash_alpha", glassPrefs.getInt(KEY_GLASS_WASH, 51));
             intent.putExtra("balance_card",
                     balanceCardSwitch != null && balanceCardSwitch.isChecked());
+            intent.putExtra("unified_list",
+                    unifiedListSwitch != null && unifiedListSwitch.isChecked());
             sendBroadcast(intent);
         } catch (Throwable ignored) {
         }
     }
 
-    private void styleButton(Button button, boolean filled) {
+    /** One labelled M3 Expressive slider row for the liquid-glass tuning. */
+    private void addGlassSlider(LinearLayout root, int onBg, String label, String key,
+                                int min, int max, int def) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setTextSize(15f);
+        title.setTextColor(onBg);
+        int value = getSharedPreferences(PREFS, 0).getInt(key, def);
+        value = Math.max(min, Math.min(max, value));
+        title.setText(label + "：" + value);
+        com.google.android.material.slider.Slider slider =
+                new com.google.android.material.slider.Slider(this);
+        slider.setValueFrom(min);
+        slider.setValueTo(max);
+        slider.setStepSize(1f);
+        slider.setValue(value);
         com.wechatglass.m3.M3ColorScheme scheme =
                 com.wechatglass.m3.M3Theme.colors(this);
+        slider.setTrackActiveTintList(
+                android.content.res.ColorStateList.valueOf(scheme.primary));
+        slider.setThumbTintList(
+                android.content.res.ColorStateList.valueOf(scheme.primary));
+        slider.setTrackInactiveTintList(
+                android.content.res.ColorStateList.valueOf(scheme.surfaceContainerHighest));
+        slider.addOnChangeListener((s, v, fromUser) ->
+                title.setText(label + "：" + Math.round(v)));
+        slider.addOnSliderTouchListener(
+                new com.google.android.material.slider.Slider.OnSliderTouchListener() {
+                    @Override
+                    public void onStartTrackingTouch(
+                            com.google.android.material.slider.Slider s) {
+                    }
+
+                    @Override
+                    public void onStopTrackingTouch(
+                            com.google.android.material.slider.Slider s) {
+                        int rounded = Math.round(s.getValue());
+                        userToggled = true;
+                        getSharedPreferences(PREFS, 0).edit()
+                                .putInt(key, rounded).apply();
+                        pushConfig();
+                    }
+                });
+        box.addView(title, lp(-1, -2, 0, 0));
+        box.addView(slider, lp(-1, -2, 0, 0));
+        root.addView(box, lp(-1, -2, 0, dp(6)));
+    }
+
+    private Button newSettingsButton(boolean filled) {
+        if (Miuix.enabled(this)) {
+            return new Button(this);
+        }
+        int style = filled
+                ? com.google.android.material.R.attr.materialButtonStyle
+                : com.google.android.material.R.attr.materialButtonTonalStyle;
+        return new com.google.android.material.button.MaterialButton(this, null, style);
+    }
+
+    private void styleButton(Button button, boolean filled) {
         button.setAllCaps(false);
         button.setTextSize(15f);
-        button.setTextColor(filled ? scheme.onPrimary : scheme.onPrimaryContainer);
+        if (!Miuix.enabled(this)) {
+            com.wechatglass.m3.M3ColorScheme scheme =
+                    com.wechatglass.m3.M3Theme.colors(this);
+            if (button instanceof com.google.android.material.button.MaterialButton) {
+                com.google.android.material.button.MaterialButton materialButton =
+                        (com.google.android.material.button.MaterialButton) button;
+                materialButton.setBackgroundTintList(
+                        android.content.res.ColorStateList.valueOf(
+                                filled ? scheme.primary : scheme.primaryContainer));
+                materialButton.setTextColor(
+                        filled ? scheme.onPrimary : scheme.onPrimaryContainer);
+                return;
+            }
+            button.setTextColor(filled ? scheme.onPrimary : scheme.onPrimaryContainer);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(filled ? scheme.primary : scheme.primaryContainer);
+            bg.setCornerRadius(dp(20));
+            button.setBackground(bg);
+            button.setMinHeight(dp(72));
+            button.setPadding(dp(16), dp(10), dp(16), dp(10));
+            return;
+        }
+        boolean night = Miuix.dark(this);
+        int accent = Miuix.accent(this);
+        int soft = night ? 0xFF23324A : 0xFFE8F0FF;
+        button.setTextColor(filled ? Color.WHITE : accent);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(filled ? scheme.primary : scheme.primaryContainer);
-        bg.setCornerRadius(dp(20));
+        bg.setColor(filled ? accent : soft);
+        bg.setCornerRadius(dp(16));
         button.setBackground(bg);
-        button.setMinHeight(dp(72));
+        button.setMinHeight(dp(56));
         button.setPadding(dp(16), dp(10), dp(16), dp(10));
     }
 
@@ -881,62 +1565,124 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private void pickWallpaper() {
-        Intent intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
-        intent.setType("image/*");
-        try {
-            startActivityForResult(intent, 1001);
-        } catch (Throwable t) {
-            Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            fallback.addCategory(Intent.CATEGORY_OPENABLE);
-            fallback.setType("image/*");
-            startActivityForResult(fallback, 1001);
+    private void refreshGlassTintSwatches() {
+        refreshColorSwatches(tintSwatchRow, KEY_BUBBLE_GLASS_TINT_COLOR, 0xFF07C160);
+        updateTintSwatchEnabled();
+    }
+
+    private void updateTintSwatchEnabled() {
+        boolean bubbleOn = bubbleStyleSwitch != null && bubbleStyleSwitch.isChecked();
+        boolean glassOn = bubbleOn
+                && bubbleGlassSwitch != null && bubbleGlassSwitch.isChecked();
+        boolean on = glassOn
+                && (bubbleGlassTintSwitch == null || bubbleGlassTintSwitch.isChecked());
+        if (tintSwatchRow != null) {
+            tintSwatchRow.setAlpha(on ? 1f : 0.38f);
+            for (int i = 0; i < tintSwatchRow.getChildCount(); i++) {
+                tintSwatchRow.getChildAt(i).setEnabled(on);
+            }
+        }
+        if (tintScroll != null) {
+            tintScroll.setEnabled(on);
+            tintScroll.setAlpha(on ? 1f : 0.85f);
         }
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 1001 && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            Uri uri = data.getData();
-            try {
-                getContentResolver().takePersistableUriPermission(uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (Throwable ignored) {
-            }
-            getSharedPreferences(PREFS, 0).edit().putString(KEY_WALLPAPER, uri.toString()).apply();
-            try {
-                java.io.InputStream in = getContentResolver().openInputStream(uri);
-                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeStream(in);
-                if (in != null) in.close();
-                if (bmp != null) {
-                    java.io.File dir = getExternalFilesDir(null);
-                    if (dir != null) {
-                        if (!dir.exists()) dir.mkdirs();
-                        java.io.FileOutputStream out =
-                                new java.io.FileOutputStream(new java.io.File(dir, "wallpaper.png"));
-                        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
-                        out.close();
-                        wallpaperHint.setText("已保存: " + uri);
-                    }
-                }
-            } catch (Throwable t) {
-                wallpaperHint.setText("保存失败: " + t);
-            }
-            wallpaperHint.setText(uri.toString());
+    private void refreshBubbleColorSwatches() {
+        refreshColorSwatches(bubbleColorRow, KEY_BUBBLE_COLOR, 0xFF07C160);
+    }
+
+    /** Shared palette picker: used by the glass tint and the bubble colour. */
+    private void refreshColorSwatches(final LinearLayout row, final String key,
+                                      int fallback) {
+        if (row == null) {
+            return;
+        }
+        row.removeAllViews();
+        int selected = getSharedPreferences(PREFS, 0).getInt(key, fallback);
+        boolean night = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        for (final int color : GLASS_TINT_COLORS) {
+            View dot = new View(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(color);
+            g.setStroke(dp(2), color == selected
+                    ? (night ? 0xFFFFFFFF : 0xFF1A1A1A) : 0x33000000);
+            dot.setBackground(g);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(36), dp(36));
+            p.rightMargin = dp(10);
+            dot.setLayoutParams(p);
+            dot.setOnClickListener(v -> {
+                userToggled = true;
+                getSharedPreferences(PREFS, 0).edit()
+                        .putInt(key, color).commit();
+                pushConfig();
+                refreshColorSwatches(row, key, fallback);
+            });
+            row.addView(dot);
+        }
+    }
+
+    private void switchPage(int page) {
+        if (pages == null || page < 0 || page >= pages.length || page == currentPage) {
+            return;
+        }
+        final int oldPage = currentPage;
+        View old = pages[oldPage];
+        View next = pages[page];
+        currentPage = page;
+        if (next != null) {
+            next.animate().cancel();
+            next.setVisibility(View.VISIBLE);
+            next.setAlpha(0f);
+            next.setTranslationY(dp(18));
+            next.animate().alpha(1f).translationY(0f)
+                    .setDuration(240)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
+        }
+        if (old != null && old != next) {
+            old.animate().cancel();
+            old.animate().alpha(0f).translationY(-dp(10))
+                    .setDuration(150)
+                    .withEndAction(() -> {
+                        if (currentPage != oldPage) {
+                            old.setVisibility(View.GONE);
+                        }
+                    })
+                    .start();
+        }
+        if (navView != null) {
+            navView.setSelected(page);
+            navView.refreshBackdrop();
         }
     }
 
     private View section(String text, int color, int onBg, int onVar) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(20f);
-        t.setTextColor(onBg);
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(28));
-        t.setBackground(g);
-        t.setPadding(dp(20), dp(18), dp(20), dp(18));
+        TextView t;
+        if (Miuix.enabled(this)) {
+            t = new MiuixSectionLayout.SectionHeader(this);
+            t.setText(text);
+            t.setTextSize(13f);
+            t.setTypeface(android.graphics.Typeface.create(
+                    "sans-serif-medium", android.graphics.Typeface.BOLD));
+            t.setTextColor(Miuix.section(this));
+            t.setBackground(null);
+            t.setPadding(dp(8), dp(22), dp(8), dp(8));
+        } else {
+            t = new TextView(this);
+            t.setText(text);
+            t.setTextSize(20f);
+            t.setTextColor(onBg);
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(color);
+            g.setCornerRadius(dp(28));
+            t.setBackground(g);
+            t.setPadding(dp(20), dp(18), dp(20), dp(18));
+        }
+        t.setTag(SECTION_TAG_PREFIX + text);
         return t;
     }
 
@@ -960,35 +1706,42 @@ public class SettingsActivity extends Activity {
 
     /** Red warning shown before the balance card can be enabled. */
     private void showBalanceWarning() {
-        com.wechatglass.m3.M3ColorScheme scheme =
-                com.wechatglass.m3.M3Theme.colors(this);
-        TextView message = new TextView(this);
-        message.setText("开启后会大幅度提高封号风险，如果账号封禁，本模块的开发者概不负责");
-        message.setTextSize(16f);
-        message.setTextColor(scheme.error);
-        int pad = dp(20);
-        message.setPadding(pad, pad, pad, pad);
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("警告")
-                .setView(message)
-                .setPositiveButton("仍然开启", (dialog, which) -> {
-                    balanceCardSwitch.setCheckedNoAnim(true);
-                    getSharedPreferences(PREFS, 0).edit()
-                            .putBoolean(KEY_BALANCE_CARD, true).commit();
-                    pushConfig();
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        Runnable enable = () -> {
+            balanceCardSwitch.setCheckedNoAnim(true);
+            getSharedPreferences(PREFS, 0).edit()
+                    .putBoolean(KEY_BALANCE_CARD, true).commit();
+            pushConfig();
+        };
+        if (Miuix.enabled(this)) {
+            MiuixDialogs.showMessage(this, "警告",
+                    "开启后会大幅度提高封号风险，如果账号封禁，本模块的开发者概不负责",
+                    "仍然开启", enable, "取消", null, true, true, true);
+            return;
+        }
+        com.wechatglass.m3.M3EDialog.showMessage(this, "警告",
+                "开启后会大幅度提高封号风险，如果账号封禁，本模块的开发者概不负责",
+                "仍然开启", enable,
+                null, null, "取消", null, true);
     }
     /** Keeps the Material Design dependent switches in sync with the mode. */
     private void updateM3GatedSwitches() {
         boolean m3 = nativeSwitchField != null && nativeSwitchField.isChecked();
-        applyGated(roundAvatarSwitch, m3);
-        applyGated(mediaBubbleSwitch, m3);
-        applyGated(messageTimeSwitch, m3);
-        // The balance card lives on the Material Design 「我」 page, so it is
-        // unavailable while Material Design is off.
+        boolean bubbleOn = bubbleStyleSwitch != null && bubbleStyleSwitch.isChecked();
+        boolean bubbleGlassOn = bubbleOn
+                && bubbleGlassSwitch != null && bubbleGlassSwitch.isChecked();
+        // The bubble switches belong to the "消息气泡" group and are unusable
+        // until its master switch is on. Glass tint additionally requires the
+        // glass bubble switch.
+        applyGated(roundAvatarSwitch, true);
+        applyGated(mediaBubbleSwitch, bubbleOn);
+        applyGated(bubbleTailSwitch, bubbleOn);
+        applyGated(messageTimeSwitch, bubbleOn);
+        applyGated(redPacketIconSwitch, true);
+        applyGated(bubbleGlassSwitch, bubbleOn);
+        applyGated(bubbleGlassTintSwitch, bubbleGlassOn);
+        applyGated(bubbleNoRimSwitch, bubbleOn);
         applyGated(balanceCardSwitch, m3);
+        updateTintSwatchEnabled();
     }
 
     private void applyGated(M3Switch sw, boolean enabled) {

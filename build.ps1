@@ -179,11 +179,11 @@ Get-Item $published | Select-Object Length, FullName
 
 # Hard rule: a successful build must be committed to the backup repo.
 # Runs after the APK is in out/; a failure here fails the whole build.
-Write-Host '=== backup to C:\git\wechat_chat_ui ==='
+Write-Host '=== backup to C:\git\wechat_NewUI_kairu ==='
 $publishScript = Join-Path $root 'publish.ps1'
 if (!(Test-Path $publishScript)) { throw "publish.ps1 not found: $publishScript" }
 $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm'
 & powershell -NoProfile -ExecutionPolicy Bypass -File $publishScript `
     -Message "build: auto backup $version @ $stamp"
-if ($LASTEXITCODE -ne 0) { throw 'backup to C:\git\wechat_chat_ui failed' }
+if ($LASTEXITCODE -ne 0) { throw 'backup to C:\git\wechat_NewUI_kairu failed' }
 Write-Host "backup: done ($version @ $stamp)"

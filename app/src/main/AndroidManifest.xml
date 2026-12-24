@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Update check against the LSPosed module repo (settings app only). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Android 11+ package visibility: we only need to see the module we
          integrate (WeChat-LiquidGlass) and the LSPosed manager. -->
     <queries>
@@ -14,7 +17,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="微信NewUI"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.WeChatNewUI">
 
         <activity
             android:name="com.wechatglass.SettingsActivity"

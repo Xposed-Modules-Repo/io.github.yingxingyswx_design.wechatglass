@@ -29,7 +29,8 @@ class M3PageBase extends FrameLayout {
     final int cardBg;
     final int pad;
     final int gap;
-    final int topBar;
+    int topBar;
+    private final TextView heading;
 
     M3PageBase(Context context, String title) {
         super(context);
@@ -54,7 +55,7 @@ class M3PageBase extends FrameLayout {
         listLp.topMargin = topBar;
         addView(list, listLp);
 
-        TextView heading = new TextView(context);
+        heading = new TextView(context);
         heading.setText(title);
         M3Type.apply(heading, M3Type.HEADLINE_LARGE, true);
         heading.setTextColor(scheme.onSurface);
@@ -64,6 +65,41 @@ class M3PageBase extends FrameLayout {
         titleLp.leftMargin = pad;
         titleLp.topMargin = Ui.statusBarHeight(context) + M3Theme.dp(context, 40f);
         addView(heading, titleLp);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        post(() -> applyStatusBarInset(Ui.statusBarHeight(this)));
+    }
+
+    /** Keeps the large app bar and list below the real status-bar inset. */
+    private void applyStatusBarInset(int insetTop) {
+        if (insetTop <= 0) {
+            return;
+        }
+        int newTopBar = insetTop + M3Theme.dp(getContext(), 112f);
+        if (newTopBar != topBar) {
+            topBar = newTopBar;
+            ViewGroup.LayoutParams lp = list.getLayoutParams();
+            if (lp instanceof FrameLayout.LayoutParams) {
+                ((FrameLayout.LayoutParams) lp).topMargin = topBar;
+                list.setLayoutParams(lp);
+            }
+        }
+        FrameLayout.LayoutParams titleLp =
+                (FrameLayout.LayoutParams) heading.getLayoutParams();
+        if (titleLp != null) {
+            int newTitleTop = insetTop + M3Theme.dp(getContext(), 40f);
+            if (titleLp.topMargin != newTitleTop) {
+                titleLp.topMargin = newTitleTop;
+                heading.setLayoutParams(titleLp);
+            }
+        }
+        onStatusBarInsetChanged(topBar);
+    }
+
+    protected void onStatusBarInsetChanged(int topBar) {
     }
 
     /** Card background: surfaceContainerLow, 28dp radius, pressed state layer. */

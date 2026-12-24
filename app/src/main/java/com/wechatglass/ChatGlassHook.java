@@ -49,6 +49,13 @@ final class ChatGlassHook {
     private static final int ID_FOOTER_PANEL = 0x7f0a0f08;
 
     private static final Map<Activity, ChatGlassHook> INSTANCES = new WeakHashMap<>();
+    /** Original footer bottom padding, tracked across hook re-attachments. */
+    private static final Map<View, FooterPadding> FOOTER_PADDING = new WeakHashMap<>();
+
+    private static final class FooterPadding {
+        int base;
+        int applied;
+    }
 
     private final Activity activity;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -69,7 +76,6 @@ final class ChatGlassHook {
     private View footerBottom;
 
     private View chatRoot;
-    private View navFiller;
     private View statusScrim;
     private int normalPanelBaseHeight = -1;
     private int normalPanelParentBaseHeight = -1;
@@ -91,13 +97,28 @@ final class ChatGlassHook {
     private GlassChipView backChip;
     private GlassChipView titleChip;
     private GlassChipView menuChip;
+    private View topProgressiveBlur;
+    private View bottomProgressiveBlur;
 
     private boolean attached;
+    private boolean destroyed;
     private boolean supportActionBar;
     private int attempts;
     private int lastFooterHeight = -1;
     private int footerOriginalBottomMargin = Integer.MIN_VALUE;
+    private int footerOriginalTopMargin = Integer.MIN_VALUE;
+    private boolean panelLayoutNeutralized;
+    private boolean topChainLogged;
+    private boolean topBarPreDrawInstalled;
+    private boolean panelContentGrown;
+    private boolean drawerChromeHidden;
+    private boolean lastPanelOpenState;
+    /** Blur layer behind the floating top bar; hidden with the chips. */
+    private View topGlassLayer;
     private int lastVisibleFooterHeight = -1;
+    private int lastNavInset = -1;
+    private int lastDecorHeight = -1;
+    private boolean scrollHeightDirty;
     private boolean supportActionBarOverlaySet;
 
     // Original host of the reparented ActionBar, so destroy() can put it back.
@@ -120,6 +141,7 @@ final class ChatGlassHook {
             try {
                 applyEdgeLayout();
                 updateTopGeometry();
+                nudgeOpenPanel();
             } catch (Throwable throwable) {
                 // Keep the upkeep alive: one bad traversal used to end this
                 // runnable for the rest of the chat session, because the
@@ -200,6 +222,15 @@ final class ChatGlassHook {
         }
     }
 
+    /** Whether a chat hook has completed installation on this Activity. */
+    static boolean isAttached(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
+        ChatGlassHook hook = INSTANCES.get(activity);
+        return hook != null && hook.attached;
+    }
+
     private void install() {
         decor = activity.getWindow() == null ? null : activity.getWindow().getDecorView();
         if (decor == null) {
@@ -208,6 +239,9 @@ final class ChatGlassHook {
         decor.post(new Runnable() {
             @Override
             public void run() {
+                if (destroyed) {
+                    return;
+                }
                 if (!tryInstall()) {
                     attempts++;
                     if (attempts < 20) {
@@ -220,6 +254,140 @@ final class ChatGlassHook {
         });
     }
 
+    /**
+     * Re-assert edge-to-edge on the chat page. Some OEM ROMs (Flyme in
+     * particular) keep the status bar opaque and leave a status-bar-height top
+     * padding on the page root, which pushes the whole chat down.
+     */
+    private void applyEdgeToEdge() {
+        if (activity == null || decor == null) {
+            return;
+        }
+        try {
+            android.view.Window window = activity.getWindow();
+            if (window != null) {
+                window.setStatusBarColor(android.graphics.Color.TRANSPARENT);
+                // The chat is a real edge-to-edge screen: the wallpaper and the
+                // floating input bar have to reach under the gesture bar,
+                // otherwise the bottom nav strip shows the DecorView's opaque
+                // #ededed fill. The footer is lifted by the nav inset in
+                // applyEdgeLayout() so the input capsule stays above the pill.
+                window.setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    window.setNavigationBarContrastEnforced(false);
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    window.setDecorFitsSystemWindows(false);
+                }
+            }
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (!Ui.isNight(activity)) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+
+            View content = activity.findViewById(android.R.id.content);
+            if (content instanceof ViewGroup) {
+                // Keep WeChat's own status-bar inset on the page root: clearing it
+                // pushed the message list under the status bar icons.
+                View root = ((ViewGroup) content).getChildCount() > 0
+                        ? ((ViewGroup) content).getChildAt(0) : null;
+                if (root != null) {
+                    root.requestApplyInsets();
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "edge-to-edge failed", t);
+        }
+    }
+
+    /**
+     * Keep the chat ActionBar exactly one status-bar height below the top of
+     * the window, whatever the ROM/AppCompat already did.
+     *
+     * <p>Two layouts exist in the wild:
+     * <ul>
+     *   <li>AppCompat already offsets the bar through a top margin / layout
+     *       position (MIUI, Flyme): the required translation is 0.</li>
+     *   <li>The bar is laid out at the very top because the window is
+     *       edge-to-edge (AOSP 16+ with setDecorFitsSystemWindows(false)): the
+     *       required translation is the full status-bar height.</li>
+     * </ul>
+     * Forcing either a fixed 0 or a fixed status-bar height breaks one of the
+     * two. Deriving the translation from the bar's real parent/layout position
+     * works for both.
+     */
+    private void syncTopBarOffset() {
+        if (actionBar == null || decor == null) {
+            return;
+        }
+        int status = Ui.statusBarHeight(decor);
+        if (!actionBar.isAttachedToWindow()) {
+            return;
+        }
+        // Screen top includes the current translation; subtracting it gives the
+        // pure layout position, so this calculation is stable even if the
+        // window/AppCompat also moves the bar. (Computing from a rect that may
+        // or may not include translation created a per-frame feedback loop.)
+        int[] loc = new int[2];
+        actionBar.getLocationOnScreen(loc);
+        int layoutTop = loc[1] - Math.round(actionBar.getTranslationY());
+        float desired = Math.max(0f, status - layoutTop);
+        if (Math.abs(actionBar.getTranslationY() - desired) > 0.5f) {
+            actionBar.setTranslationY(desired);
+        }
+    }
+
+    /**
+     * Pre-draw pass: ROMs/AppCompat re-apply their own translation after our
+     * tick, so re-sync immediately before every frame. Unlike the old version
+     * this does not blindly clear the translation (which buried the bar under
+     * the status bar on AOSP).
+     */
+    private void installTopBarPreDraw() {
+        if (topBarPreDrawInstalled || decor == null) {
+            return;
+        }
+        topBarPreDrawInstalled = true;
+        decor.getViewTreeObserver().addOnPreDrawListener(
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        syncTopBarOffset();
+                        return true;
+                    }
+                });
+    }
+
+    /**
+     * With the page drawing under the navigation bar the input row would sit
+     * beneath the gesture pill (Flyme reports a 63px nav inset, WeChat's footer
+     * only pads ~21px). Lift the footer by the real navigation-bar inset.
+     */
+    private void applyNavInsetPadding() {
+        if (footer == null || decor == null) {
+            return;
+        }
+        int navBottom = 0;
+        android.view.WindowInsets insets = decor.getRootWindowInsets();
+        if (insets != null && android.os.Build.VERSION.SDK_INT >= 30) {
+            navBottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+        }
+        if (navBottom <= 0) {
+            return;
+        }
+        if (footer.getPaddingBottom() != navBottom) {
+            footer.setPadding(footer.getPaddingLeft(), footer.getPaddingTop(),
+                    footer.getPaddingRight(), navBottom);
+        }
+    }
+
+    private int wid(String name, int fallback) {
+        return Ui.wechatId(activity, name, fallback);
+    }
+
     private boolean tryInstall() {
         if (attached) {
             return true;
@@ -228,8 +396,9 @@ final class ChatGlassHook {
             Log.i(TAG, "chat tryInstall decor attached=" + (decor != null && decor.isAttachedToWindow()));
             return false;
         }
+        applyEdgeToEdge();
 
-        View f = decor.findViewById(ID_FOOTER);
+        View f = decor.findViewById(wid("k52", ID_FOOTER));
         if (f == null || !f.getClass().getName().contains("ChatFooter")) {
             f = Ui.findByClassContains(decor, "ChatFooter");
         }
@@ -266,7 +435,7 @@ final class ChatGlassHook {
         // ActionBar lives inside ActionBarOverlayLayout and must stay where it
         // is, otherwise ActionBarOverlayLayout.onMeasure() throws
         // ClassCastException (FrameLayout.LayoutParams -> its own params).
-        View ab = chatRoot.findViewById(ID_ACTION_BAR_CONTAINER);
+        View ab = chatRoot.findViewById(wid("ei", ID_ACTION_BAR_CONTAINER));
         if (ab == null || !ab.getClass().getName().contains("ActionBarContainer")) {
             ab = Ui.findByClassContains(chatRoot, "ActionBarContainer");
         }
@@ -274,13 +443,19 @@ final class ChatGlassHook {
             // No ActionBar inside the chat layout: WeChat is using the
             // Activity's support ActionBar. Use it for styling/chips, but never
             // move it (ActionBarOverlayLayout owns it).
-            ab = decor.findViewById(ID_ACTION_BAR_CONTAINER);
+            ab = decor.findViewById(wid("ei", ID_ACTION_BAR_CONTAINER));
             if (ab == null || !ab.getClass().getName().contains("ActionBarContainer")) {
                 ab = Ui.findByClass(decor, "androidx.appcompat.widget.ActionBarContainer");
             }
             if (ab != null) {
                 supportActionBar = true;
             }
+        }
+        if (ab != null) {
+            // The embedded chat path shares LauncherUI with the home hook, which
+            // may have hidden this bar; the chat's own bar must be visible.
+            ab.setVisibility(View.VISIBLE);
+            ab.setAlpha(1f);
         }
         actionBar = ab;
         Log.i(TAG, "actionBar=" + (ab == null ? "null" : ab.getClass().getName())
@@ -289,18 +464,26 @@ final class ChatGlassHook {
                 + " support=" + supportActionBar
                 + " h=" + (ab == null ? -1 : ab.getHeight()));
         toolbar = ab == null ? null : Ui.findByClass(ab, "androidx.appcompat.widget.Toolbar");
-        dumpTopBars(decor, 0);
         if (toolbar == null) {
             toolbar = ab;
         }
+        if (toolbar != null) {
+            // HomeGlassHook suppresses native Toolbars while the launcher is on
+            // a home tab. The embedded chat reuses such a Toolbar; restore it
+            // so its native title/back/menu views have real layout geometry
+            // before the glass chips copy theirs.
+            toolbar.setVisibility(View.VISIBLE);
+            toolbar.setAlpha(1f);
+        }
+        dumpTopBars(decor, 0);
 
         HookConfig.installReceiver(activity);
         renderer = new GlassRenderer(decor);
         renderer.setHiddenViews(actionBar, footer);
         renderer.setGlassEnabled(HookConfig.glassEnabled(activity));
-        // The footer lives inside ChattingScrollLayout, so using that as the
-        // backdrop would record the footer's own glass and recurse. Use the
-        // content list instead, which never contains our surfaces.
+        // ChattingContent holds the wallpaper ImageView and the message list,
+        // and does not contain the footer (a sibling inside ChattingScrollLayout),
+        // so sampling it gives glass the live wallpaper without recursing.
         View chatContent = Ui.findByClassContains(scrollLayout, "ChattingContent");
         if (chatContent instanceof ViewGroup) {
             chatContentGroup = (ViewGroup) chatContent;
@@ -316,6 +499,7 @@ final class ChatGlassHook {
         }
         setupFooter();
         setupList();
+        installListCounterShift();
         applyEdgeLayout();
 
         ViewTreeObserver observer = decor.getViewTreeObserver();
@@ -341,7 +525,12 @@ final class ChatGlassHook {
         scrollLayout.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         attached = true;
         decor.postDelayed(new Runnable() {
-            @Override public void run() { ensureFooterGlass(); }
+            @Override public void run() {
+                if (destroyed) {
+                    return;
+                }
+                ensureFooterGlass();
+            }
         }, 1000L);
         updateTopGeometry();
         lastGeometrySignature = geometrySignature();
@@ -407,11 +596,21 @@ final class ChatGlassHook {
         View wrapper = Ui.findByClass(decor,
                 "com.tencent.mm.ui.widget.EdgeToEdgeWrapperLayout");
         if (wrapper != null) {
-            wrapper.setPadding(wrapper.getPaddingLeft(), 0,
-                    wrapper.getPaddingRight(), 0);
+            // setPadding() always requests a layout pass, even with identical
+            // values; doing that on the 600ms tick made the page jitter.
+            if (wrapper.getPaddingTop() != 0 || wrapper.getPaddingBottom() != 0) {
+                wrapper.setPadding(wrapper.getPaddingLeft(), 0,
+                        wrapper.getPaddingRight(), 0);
+            }
         }
-        if (navFiller != null) {
-            navFiller.setVisibility(View.GONE);
+        // The embedded chat root keeps a status-bar-height top padding from
+        // LauncherUI's window insets. That strip is what pushes the whole chat
+        // down instead of letting the chat background reach the status bar.
+        // The top bar is translated down to the status edge separately, and
+        // applyListPadding() compensates the list content.
+        if (chatRoot != null && chatRoot.getPaddingTop() != 0) {
+            chatRoot.setPadding(chatRoot.getPaddingLeft(), 0,
+                    chatRoot.getPaddingRight(), chatRoot.getPaddingBottom());
         }
         if (chatRoot != null && chatRoot.getLayoutParams() != null) {
             ViewGroup.LayoutParams lp = chatRoot.getLayoutParams();
@@ -421,6 +620,21 @@ final class ChatGlassHook {
                 chatRoot.requestLayout();
             }
         }
+    }
+
+    /**
+     * Compatibility guard: the footer may only be lifted by the navigation
+     * inset when the chat root really reaches the bottom of the window. On a
+     * WeChat/ROM combination where the page still lays out above the nav bar,
+     * lifting it would open a nav-height gap instead of removing an overlap.
+     */
+    private boolean chatRootReachesBottom() {
+        if (decor == null || chatRoot == null || chatRoot.getHeight() <= 0) {
+            return false;
+        }
+        int[] loc = new int[2];
+        chatRoot.getLocationOnScreen(loc);
+        return loc[1] + chatRoot.getHeight() >= decor.getHeight();
     }
 
     private void applyStatusBar() {
@@ -435,18 +649,18 @@ final class ChatGlassHook {
     private void setupTopBar() {
         Ui.clearActionBarBackground(actionBar);
         Ui.transparent(toolbar);
-        Ui.transparent(actionBar.findViewById(ID_ACTION_BAR_ROOT));
+        Ui.transparent(actionBar.findViewById(wid("el", ID_ACTION_BAR_ROOT)));
         toolbar.setBackground(null);
         actionBar.setBackground(null);
 
-        backView = actionBar.findViewById(ID_BACK);
+        backView = actionBar.findViewById(wid("actionbar_up_indicator", ID_BACK));
         if (backView == null) {
-            backView = actionBar.findViewById(ID_BACK_BTN);
+            backView = actionBar.findViewById(wid("actionbar_up_indicator_btn", ID_BACK_BTN));
         }
-        titleView = actionBar.findViewById(ID_TITLE);
-        menuView = actionBar.findViewById(ID_MENU);
+        titleView = actionBar.findViewById(wid("oct", ID_TITLE));
+        menuView = actionBar.findViewById(wid("coz", ID_MENU));
         if (menuView == null || menuView.getWidth() == 0) {
-            View innerMenu = actionBar.findViewById(ID_MENU_INNER);
+            View innerMenu = actionBar.findViewById(wid("coy", ID_MENU_INNER));
             if (innerMenu != null) {
                 menuView = innerMenu;
             }
@@ -542,6 +756,7 @@ final class ChatGlassHook {
                 group.addView(layer, 0, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, chipHeight));
                 layer.setBackdrop(tp);
+                topGlassLayer = layer;
             }
         }
 
@@ -604,8 +819,17 @@ final class ChatGlassHook {
             }
             ((ViewGroup) parent).removeView(actionBar);
         }
+        // Keep the bar at its natural height. Reparenting with WRAP_CONTENT let
+        // the top progressive blur (which extends above/below the bar) inflate
+        // the whole container, pushing the chips and the native Toolbar apart
+        // into two visual rows. The Toolbar's own height is the natural size;
+        // the ActionBarContainer may already be inflated by a previous hook.
+        int barHeight = toolbar != null && toolbar != actionBar
+                && toolbar.getHeight() > 0
+                ? toolbar.getHeight() : actionBar.getHeight();
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                barHeight > 0 ? barHeight : ViewGroup.LayoutParams.WRAP_CONTENT);
         params.gravity = Gravity.TOP;
         contentFrame.addView(actionBar, params);
     }
@@ -704,7 +928,7 @@ final class ChatGlassHook {
     }
 
     private void dumpVisibleGeometry() {
-        View input = footer == null ? null : footer.findViewById(0x7f0a0f81);
+        View input = footer == null ? null : footer.findViewById(wid("bke", 0x7f0a0f81));
         View button = null;
         if (footer instanceof ViewGroup) {
             button = findVisibleButton((ViewGroup) footer);
@@ -773,11 +997,13 @@ final class ChatGlassHook {
     }
 
     private boolean pillLoopStarted;
+    private int lastEdgeWindowHeight = -1;
     private boolean bgLogged;
     private int wallHits;
     private boolean wallpaperTried;
     private boolean footerProbeLogged;
     private View footerLiquid;
+    private ViewGroup footerLiquidBackdrop;
 
     private String readConfig(String key) {
         try {
@@ -794,60 +1020,15 @@ final class ChatGlassHook {
         return null;
     }
 
-    /**
-     * Reads the wallpaper through the module's exported provider: the picker
-     * URI grant belongs to the module app, not to WeChat's process.
-     */
-    private android.graphics.Bitmap wallpaperFromProvider() {
-        try {
-            android.database.Cursor cursor = activity.getContentResolver().query(
-                    android.net.Uri.parse(
-                            "content://io.github.yingxingyswx_design.wechatglass.config/wallpaper"),
-                    null, null, null, null);
-            if (cursor == null) {
-                return null;
-            }
-            try {
-                if (!cursor.moveToFirst()) {
-                    return null;
-                }
-                byte[] data = cursor.getBlob(0);
-                if (data == null || data.length == 0) {
-                    return null;
-                }
-                return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
-            } finally {
-                cursor.close();
-            }
-        } catch (Throwable throwable) {
-            android.util.Log.w("WeChatGlass", "CB wallpaper provider fail", throwable);
-            return null;
-        }
-    }
-
     private void loadWallpaper() {
         try {
-            android.graphics.Bitmap picked = wallpaperFromProvider();
-            if (picked == null) {
-                String cfg = readConfig("wallpaper_uri");
-                if (cfg != null && !cfg.isEmpty()) {
-                    java.io.InputStream cin = activity.getContentResolver()
-                            .openInputStream(android.net.Uri.parse(cfg));
-                    picked = android.graphics.BitmapFactory.decodeStream(cin);
-                    if (cin != null) cin.close();
-                }
-            }
-            if (picked != null) {
-                // An explicit pick in the module wins over WeChat's own setting.
-                com.wechatglass.liquid.LiquidPanelFactory.setWallpaper(picked);
-                android.util.Log.i("WeChatGlass", "CB wallpaper picked "
-                        + picked.getWidth() + "x" + picked.getHeight());
-                return;
-            }
             if (applyChatBackground()) {
                 return;
             }
-            android.util.Log.i("WeChatGlass", "CB wallpaper none");
+            if (!wallpaperNoneLogged) {
+                wallpaperNoneLogged = true;
+                android.util.Log.i("WeChatGlass", "CB wallpaper none");
+            }
         } catch (Throwable t) {
             android.util.Log.e("WeChatGlass", "CB wallpaper fail", t);
         }
@@ -867,18 +1048,45 @@ final class ChatGlassHook {
         }
         android.graphics.Bitmap bitmap = backgroundBitmap(content, 0, content);
         if (bitmap != null && !bitmap.isRecycled()) {
-            com.wechatglass.liquid.LiquidPanelFactory.setWallpaper(bitmap);
+            android.graphics.Bitmap previous = wallpaperSourceRef == null
+                    ? null : wallpaperSourceRef.get();
+            if (previous == bitmap
+                    && com.wechatglass.liquid.LiquidPanelFactory.wallpaperBitmap() != null) {
+                return true;
+            }
+            // Keep a private copy: WeChat recycles its wallpaper bitmap when the
+            // chat page is recreated, which used to crash the glass draw.
+            android.graphics.Bitmap owned = null;
+            try {
+                owned = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+            } catch (Throwable ignored) {
+            }
+            if (owned == null) {
+                owned = bitmap;
+            }
+            com.wechatglass.liquid.LiquidPanelFactory.setWallpaper(owned);
+            wallpaperSourceRef = new java.lang.ref.WeakReference<>(bitmap);
+            wallpaperHadColor = false;
+            wallpaperNoneLogged = false;
             android.util.Log.i("WeChatGlass", "CB wallpaper auto image "
-                    + bitmap.getWidth() + "x" + bitmap.getHeight());
+                    + owned.getWidth() + "x" + owned.getHeight());
             return true;
         }
+        wallpaperSourceRef = null;
         android.graphics.drawable.Drawable bg = content.getBackground();
         if (bg instanceof android.graphics.drawable.ColorDrawable) {
             int color = ((android.graphics.drawable.ColorDrawable) bg).getColor();
+            if (wallpaperHadColor && wallpaperColor == color
+                    && com.wechatglass.liquid.LiquidPanelFactory.wallpaperBitmap() != null) {
+                return true;
+            }
             android.graphics.Bitmap solid = android.graphics.Bitmap.createBitmap(
                     2, 2, android.graphics.Bitmap.Config.ARGB_8888);
             solid.eraseColor(color);
             com.wechatglass.liquid.LiquidPanelFactory.setWallpaper(solid);
+            wallpaperHadColor = true;
+            wallpaperColor = color;
+            wallpaperNoneLogged = false;
             android.util.Log.i("WeChatGlass", "CB wallpaper auto color #"
                     + Integer.toHexString(color));
             return true;
@@ -1000,46 +1208,18 @@ final class ChatGlassHook {
     private long lastWallMod = -1;
     private boolean wallProbeLogged;
     private boolean scopeLogged;
-
-    private void syncWallpaperFromProvider() {
-        long now = System.currentTimeMillis();
-        if (now - lastWallCheck < 2000) return;
-        lastWallCheck = now;
-        try {
-            java.io.File f = new java.io.File(
-                    android.os.Environment.getExternalStorageDirectory(),
-                    "Android/data/com.wechatglass/files/wallpaper.png");
-            if (!wallProbeLogged) {
-                wallProbeLogged = true;
-                android.util.Log.i("WeChatGlass", "CB wall probe path=" + f.getAbsolutePath()
-                        + " exists=" + f.exists() + " len=" + f.length()
-                        + " extDir=" + android.os.Environment.getExternalStorageDirectory());
-            }
-            if (!f.exists()) return;
-            long mod = f.lastModified();
-            if (mod == lastWallMod) return;
-            android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
-            if (bmp == null) return;
-            lastWallMod = mod;
-            com.wechatglass.liquid.LiquidPanelFactory.setWallpaper(bmp);
-            com.wechatglass.liquid.LiquidPanelFactory.enableCaptureWallpaper(true);
-            View rvp = Ui.findByClassContains(decor, "ScrollControlRecyclerView");
-            if (rvp instanceof ViewGroup) {
-                com.wechatglass.liquid.LiquidPanelFactory
-                        .setWallpaperEnabled((ViewGroup) rvp, true);
-            }
-            android.util.Log.i("WeChatGlass", "CB wall file " + bmp.getWidth() + "x" + bmp.getHeight());
-        } catch (Throwable t) {
-            android.util.Log.e("WeChatGlass", "CB wall file fail", t);
-        }
-    }
+    private java.lang.ref.WeakReference<android.graphics.Bitmap> wallpaperSourceRef;
+    private boolean wallpaperHadColor;
+    private int wallpaperColor;
+    private boolean wallpaperNoneLogged;
+    private long lastWallpaperSync;
 
     private void ensureWallpaperLayer() { }
 
     private void ensureFooterLiquid() {
         if (decor == null || activity == null) return;
         if (!HookConfig.glassEnabled(activity)) return;
-        View bar = findInputRow();
+        View bar = inputRow != null ? inputRow : findInputRow();
         if (!footerProbeLogged) {
             footerProbeLogged = true;
             android.util.Log.i("WeChatGlass", "CB footer probe footer=" + footer
@@ -1059,26 +1239,54 @@ final class ChatGlassHook {
             vp = g.getParent();
         }
         if (frame == null) return;
-        if (footerLiquid != null && footerLiquid.getParent() == frame) return;
+        // The capture source must contain the chat wallpaper. The message
+        // RecyclerView is only a sibling of the wallpaper view, so sampling it
+        // made the input glass lag behind wallpaper changes. ChattingContent
+        // holds wallpaper + list and does not contain the footer (no recursion).
+        ViewGroup footerBackdrop = chatContentGroup;
+        if (footerBackdrop == null) return;
         int[] bl = new int[2];
         int[] fl = new int[2];
         bar.getLocationOnScreen(bl);
         frame.getLocationOnScreen(fl);
-        View bgv = Ui.findByClassContains(decor, "ScrollControlRecyclerView");
-        if (!(bgv instanceof ViewGroup)) return;
+        if (footerLiquid != null && footerLiquid.getParent() == frame
+                && footerLiquidBackdrop == footerBackdrop) {
+            // The inner input height changed after this overlay was created.
+            // Keep the glass panel's rect in sync or the dye/backdrop stays on
+            // the old (taller) geometry and reads as squashed/misaligned.
+            FrameLayout.LayoutParams old = (FrameLayout.LayoutParams)
+                    footerLiquid.getLayoutParams();
+            if (old != null && (old.width != bar.getWidth()
+                    || old.height != bar.getHeight()
+                    || old.leftMargin != bl[0] - fl[0]
+                    || old.topMargin != bl[1] - fl[1])) {
+                old.width = bar.getWidth();
+                old.height = bar.getHeight();
+                old.leftMargin = bl[0] - fl[0];
+                old.topMargin = bl[1] - fl[1];
+                footerLiquid.setLayoutParams(old);
+            }
+            return;
+        }
+        if (footerLiquid != null && footerLiquid.getParent() instanceof ViewGroup) {
+            ((ViewGroup) footerLiquid.getParent()).removeView(footerLiquid);
+            footerLiquid = null;
+        }
         View lp = com.wechatglass.liquid.LiquidPanelFactory.create(activity,
-                (ViewGroup) bgv,
+                footerBackdrop,
                 activity.getResources().getDisplayMetrics().density,
                 Ui.isNight(activity));
         if (lp == null) return;
         lp.setTag(bar);
         footerLiquid = lp;
+        footerLiquidBackdrop = footerBackdrop;
         FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
                 bar.getWidth(), bar.getHeight());
         flp.leftMargin = bl[0] - fl[0];
         flp.topMargin = bl[1] - fl[1];
         frame.addView(lp, Math.max(0, frame.indexOfChild(anchorChild)), flp);
-        android.util.Log.i("WeChatGlass", "CB liquid footer " + bar.getWidth() + "x" + bar.getHeight());
+        android.util.Log.i("WeChatGlass", "CB liquid footer " + bar.getWidth()
+                + "x" + bar.getHeight());
     }
 
     private void removeLiquidPills() {
@@ -1097,12 +1305,24 @@ final class ChatGlassHook {
         pillLoopStarted = true;
         decor.postDelayed(new Runnable() {
             @Override public void run() {
+                if (destroyed) {
+                    return;
+                }
                 assertWallScope();
+                // Only re-assert the window flags when the window size changed.
+                // Calling setDecorFitsSystemWindows()/requestApplyInsets() every
+                // 250ms restarted the insets/layout pass and made the whole chat
+                // page visibly jump.
+                int height = decor == null ? 0 : decor.getHeight();
+                if (height != lastEdgeWindowHeight) {
+                    lastEdgeWindowHeight = height;
+                    applyEdgeToEdge();
+                }
                 ensureLiquidPills();
                 ensureFooterLiquid();
-                syncWallpaperFromProvider();
                 ensureWallpaperLayer();
-                if (decor != null) decor.postDelayed(this, 250);
+                installTopBarPreDraw();
+                if (!destroyed && decor != null) decor.postDelayed(this, 250);
             }
         }, 250);
         android.util.Log.i("WeChatGlass", "CB pill loop started");
@@ -1145,11 +1365,13 @@ final class ChatGlassHook {
     private boolean panelWasOpen;
     /** The input row carrying GlassFooterDrawable; its corners follow the panel. */
     private View inputRow;
+    private float inputCapsuleRadius = -1f;
     private long lastTreeDump;
 
     private void ensureLiquidPills() {
         if (decor == null || activity == null) return;
-        if (!HookConfig.glassEnabled(activity)) {
+        if (!HookConfig.glassEnabled(activity)
+                && !HookConfig.bubbleGlass(activity)) {
             removeLiquidPills();
             return;
         }
@@ -1157,7 +1379,21 @@ final class ChatGlassHook {
         if (!(bgView instanceof ViewGroup)) return;
         View bgParent = (bgView.getParent() instanceof ViewGroup)
                 ? (View) bgView.getParent() : bgView;
-        if (!wallpaperTried) { wallpaperTried = true; scanWall(decor, 0); loadWallpaper(); }
+        // Keep following the live chat background. The old code only loaded the
+        // bitmap while it was null, so a wallpaper that loaded late, or a
+        // background changed while the chat stayed open, left the input glass
+        // (and glass bubbles/panels) showing the old wallpaper. The identity /
+        // colour check inside applyChatBackground makes this cheap: no copy
+        // unless the actual bitmap or solid colour changed.
+        long wallpaperNow = android.os.SystemClock.uptimeMillis();
+        if (wallpaperNow - lastWallpaperSync >= 500L) {
+            lastWallpaperSync = wallpaperNow;
+            if (com.wechatglass.liquid.LiquidPanelFactory.wallpaperBitmap() == null) {
+                wallpaperTried = true;
+                scanWall(decor, 0);
+            }
+            loadWallpaper();
+        }
         if (!bgLogged && bgView instanceof View) {
             bgLogged = true;
             View v = (View) bgView;
@@ -1171,6 +1407,54 @@ final class ChatGlassHook {
         View[] chips = {backChip, titleChip, menuChip};
         boolean night = Ui.isNight(activity);
         float density = activity.getResources().getDisplayMetrics().density;
+        if (topProgressiveBlur == null && backChip != null
+                && backChip.getParent() instanceof ViewGroup) {
+            ViewGroup host = (ViewGroup) backChip.getParent();
+            ViewGroup backdrop = chatContentGroup != null ? chatContentGroup : (ViewGroup) bgParent;
+            if (backdrop != host && backdrop != decor) {
+                View blur = com.wechatglass.liquid.LiquidPanelFactory.createProgressiveBlur(
+                        activity, backdrop, night, 16f);
+                if (blur != null) {
+                    topProgressiveBlur = blur;
+                    int[] hl = new int[2];
+                    host.getLocationOnScreen(hl);
+                    int topOffset = Math.max(0, hl[1]);
+                    int blurH = topOffset + Ui.statusBarHeight(decor) + Ui.dp(activity, 80f);
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, blurH);
+                    lp.gravity = Gravity.TOP;
+                    ViewGroup blurParent = host.getParent() instanceof FrameLayout
+                            ? (ViewGroup) host.getParent() : null;
+                    if (blurParent != null && blurParent != decor) {
+                        // Put the blur below the floating ActionBar container but
+                        // above the chat content. Keeping it inside the ActionBar
+                        // made it draw over the bar layer itself.
+                        int[] pl = new int[2];
+                        blurParent.getLocationOnScreen(pl);
+                        lp.topMargin = -pl[1];
+                        blurParent.addView(blur,
+                                Math.max(0, blurParent.indexOfChild(host)), lp);
+                    } else {
+                        host.setClipChildren(false);
+                        host.setClipToPadding(false);
+                        lp.topMargin = -topOffset;
+                        host.addView(blur, 0, lp);
+                    }
+                }
+            }
+        }
+        if (bottomProgressiveBlur == null && chatContentGroup != null
+                && bgView instanceof ViewGroup) {
+            View blur = com.wechatglass.liquid.LiquidPanelFactory.createProgressiveBlur(
+                    activity, (ViewGroup) bgView, night, 16f, true);
+            if (blur != null) {
+                bottomProgressiveBlur = blur;
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 108f));
+                lp.gravity = Gravity.BOTTOM;
+                chatContentGroup.addView(blur, lp);
+            }
+        }
         for (View ch : chips) {
             if (ch == null || ch.getWidth() <= 0 || ch.getHeight() <= 0) continue;
             if (!(ch.getParent() instanceof ViewGroup)) continue;
@@ -1197,6 +1481,9 @@ final class ChatGlassHook {
     }
 
     private void ensureFooterGlass() {
+        if (destroyed || renderer == null) {
+            return;
+        }
         ViewGroup root = scrollLayout instanceof ViewGroup
                 ? (ViewGroup) scrollLayout
                 : (decor instanceof ViewGroup ? (ViewGroup) decor : null);
@@ -1237,11 +1524,18 @@ final class ChatGlassHook {
         android.util.Log.i("WeChatGlass", diag.toString());
         // Only build the drawable once: re-creating it every pass threw away
         // its corner state and allocated on every frame.
+        // Capture ChattingContent (wallpaper + message list), not the list
+        // alone: the wallpaper is a sibling of the list, so sampling the list
+        // left the input glass without (or with a stale) wallpaper.
+        ViewGroup backdrop = chatContentGroup != null
+                ? chatContentGroup : (ViewGroup) rv;
         if (!(bar.getBackground() instanceof GlassFooterDrawable)) {
-            bar.setBackground(new GlassFooterDrawable(bar, bar, (ViewGroup) rv));
+            bar.setBackground(new GlassFooterDrawable(bar, bar, backdrop));
             android.util.Log.i("WeChatGlass", "CL footer apply on "
                     + bar.getClass().getSimpleName() + " h=" + bar.getHeight());
             makeTranslucent(bar, 204);
+        } else {
+            ((GlassFooterDrawable) bar.getBackground()).setBackdrop(backdrop);
         }
         inputRow = bar;
         footerGlassSet = true;
@@ -1264,11 +1558,11 @@ final class ChatGlassHook {
         clearFooterBackgrounds();
         footerBottom = Ui.findByClassContains(footer, "ChatFooterBottom");
         if (footerBottom == null) {
-            footerBottom = footer.findViewById(ID_FOOTER_BOTTOM);
+            footerBottom = footer.findViewById(wid("bkc", ID_FOOTER_BOTTOM));
         }
         footerPanel = Ui.findByClassContains(footer, "AppPanel");
         if (footerPanel == null) {
-            footerPanel = footer.findViewById(ID_FOOTER_PANEL);
+            footerPanel = footer.findViewById(wid("bhm", ID_FOOTER_PANEL));
         }
         if (footerBottom != null) {
             Ui.transparent(footerBottom);
@@ -1280,8 +1574,22 @@ final class ChatGlassHook {
                 : footerPanel.getClass().getName()));
 
         int bottomInset = Ui.dp(activity, 8f);
-        footer.setPadding(footer.getPaddingLeft(), footer.getPaddingTop(),
-                footer.getPaddingRight(), footer.getPaddingBottom() + bottomInset);
+        int currentBottom = footer.getPaddingBottom();
+        FooterPadding pad = FOOTER_PADDING.get(footer);
+        if (pad == null) {
+            pad = new FooterPadding();
+            pad.base = currentBottom;
+            FOOTER_PADDING.put(footer, pad);
+        } else if (currentBottom != pad.applied) {
+            // WeChat re-applied its own inset; that is the new baseline.
+            pad.base = currentBottom;
+        }
+        int targetBottom = pad.base + bottomInset;
+        pad.applied = targetBottom;
+        if (currentBottom != targetBottom) {
+            footer.setPadding(footer.getPaddingLeft(), footer.getPaddingTop(),
+                    footer.getPaddingRight(), targetBottom);
+        }
         footer.setBackground(new GlassBarDrawable(renderer, footer,
                 Ui.dp(activity, 26f), tint, border, bottomInset));
 
@@ -1310,6 +1618,10 @@ final class ChatGlassHook {
                 Ui.transparent(group.getChildAt(0));
             }
         }
+        // Keep the original "clear the first EditText chain" behaviour: the
+        // visible input capsule keeps its native bordered background layer
+        // inside our glass. Clearing the visible chain removed that inner
+        // input box entirely.
         View edit = Ui.findByClassContains(decor, "EditText");
         View current = edit;
         while (current != null && current != footer) {
@@ -1374,7 +1686,17 @@ final class ChatGlassHook {
     }
 
     private void setupList() {
-        list = Ui.findByClassContains(decor, "RecyclerView");
+        // LauncherUI still contains the home conversation list behind the
+        // embedded chat. Resolve the message list from the chat's own scroll
+        // container first, never from the first RecyclerView in the decor.
+        list = scrollLayout instanceof ViewGroup
+                ? Ui.findByClassContains(scrollLayout, "RecyclerView") : null;
+        if (list == null && contentFrame != null) {
+            list = Ui.findByClassContains(contentFrame, "RecyclerView");
+        }
+        if (list == null) {
+            list = Ui.findByClassContains(decor, "RecyclerView");
+        }
         if (list == null) {
             return;
         }
@@ -1403,9 +1725,7 @@ final class ChatGlassHook {
      */
     private void applyEdgeLayout() {
         // tick: re-apply top offset (WeChat resets translation on its layout)
-        if (actionBar != null) {
-            actionBar.setTranslationY(Ui.statusBarHeight(decor));
-        }
+        syncTopBarOffset();
         ensureFooterGlass();
         if (renderer == null) {
             return;
@@ -1427,20 +1747,24 @@ final class ChatGlassHook {
         // Status scrim disabled: it painted a white gradient over the status
         // bar and read as a duplicate top bar in screenshots.
         // ensureStatusScrim();
-        if (actionBar != null) {
-            actionBar.setTranslationY(Ui.statusBarHeight(decor));
-        }
-        // WeChat's own bottom inset shrinks the chat container by the status
-        // bar height (107px on this device); stretch it back to full height.
+        syncTopBarOffset();
+        // WeChat's own bottom inset shrinks the chat container by the nav-bar
+        // height. Stretch it back once per window size, not on every tick:
+        // re-applying an absolute height every 600ms made WeChat's own layout
+        // pass and ours fight each other, which read as the page jumping.
         int decorHeight = decor == null ? 0 : decor.getHeight();
-        if (decorHeight > 0 && scrollLayout != null
-                && scrollLayout.getHeight() > 0
-                && scrollLayout.getHeight() < decorHeight) {
+        if (decorHeight > 0 && decorHeight != lastDecorHeight) {
+            lastDecorHeight = decorHeight;
+            scrollHeightDirty = true;
+        }
+        if (scrollHeightDirty && decorHeight > 0 && scrollLayout != null
+                && scrollLayout.getHeight() > 0) {
             ViewGroup.LayoutParams scrollParams = scrollLayout.getLayoutParams();
             if (scrollParams != null && scrollParams.height != decorHeight) {
                 scrollParams.height = decorHeight;
                 scrollLayout.setLayoutParams(scrollParams);
             }
+            scrollHeightDirty = false;
         }
         enableSupportActionBarOverlay();
         forceContentBehindTop();
@@ -1459,14 +1783,53 @@ final class ChatGlassHook {
             }
         }
 
+        // While a panel (or its full-screen drawer) is open, WeChat owns the
+        // footer layout. Our floating margins would fight the drag animation and
+        // pin the drawer at the top, so neutralise them for the duration.
+        boolean panelOpen = isPanelOpen();
+        updateDrawerChrome(panelOpen);
+        // Opening the panel means "I am about to reply / send a sticker", so the
+        // conversation jumps to the newest message. Closing leaves the position
+        // alone. Scrolling still moves older content under the floating panel.
+        if (panelOpen && !lastPanelOpenState) {
+            Log.i(TAG, "panel opened -> scrollToBottom");
+            // Reserve exactly the panel height at the end of the list: at the
+            // bottom the last message then rests on the panel's top edge, while
+            // scrolling up still slides messages under the glass.
+            int panelHeight = openPanelHeight();
+            if (list != null && panelHeight > 0) {
+                list.setPadding(list.getPaddingLeft(), list.getPaddingTop(),
+                        list.getPaddingRight(),
+                        listBaseBottom + panelHeight + Ui.dp(activity, 8f));
+            }
+            scrollListToBottom();
+        }
+        lastPanelOpenState = panelOpen;
+        if (panelOpen != panelLayoutNeutralized) {
+            panelLayoutNeutralized = panelOpen;
+            lastFooterHeight = -1;
+            if (panelOpen) {
+                restoreFooterLayout();
+                growPanelContent();
+            } else {
+                restorePanelContent();
+            }
+        }
+
         int footerHeight = footer == null ? 0 : footer.getHeight();
-        if (footerHeight > 0 && footerHeight != lastFooterHeight) {
+        int navInset = chatRootReachesBottom() ? navigationBarInset() : 0;
+        if (!panelOpen && footerHeight > 0
+                && (footerHeight != lastFooterHeight || navInset != lastNavInset)) {
             lastFooterHeight = footerHeight;
+            lastNavInset = navInset;
             ViewGroup.LayoutParams params = footer.getLayoutParams();
             if (params instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) params;
                 if (footerOriginalBottomMargin == Integer.MIN_VALUE) {
                     footerOriginalBottomMargin = lp.bottomMargin;
+                }
+                if (footerOriginalTopMargin == Integer.MIN_VALUE) {
+                    footerOriginalTopMargin = lp.topMargin;
                 }
                 // ChatFooter contains a 400dp hidden panel (emoji/more). Keep
                 // the original negative bottom margin so that panel stays
@@ -1476,7 +1839,11 @@ final class ChatGlassHook {
                     visibleHeight = footerHeight;
                 }
                 lastVisibleFooterHeight = visibleHeight;
-                lp.topMargin = -visibleHeight;
+                // The chat now draws under the gesture bar, so the footer's
+                // anchor moved down by the whole navigation inset. Lift it by
+                // that inset to keep the input capsule above the gesture pill
+                // (the 10dp side margins stay untouched).
+                lp.topMargin = -(visibleHeight + navInset);
                 lp.bottomMargin = footerOriginalBottomMargin;
                 lp.leftMargin = Ui.dp(activity, 10f);
                 lp.rightMargin = Ui.dp(activity, 10f);
@@ -1484,7 +1851,7 @@ final class ChatGlassHook {
 
                 if (footer.getBackground() instanceof GlassBarDrawable) {
                     ((GlassBarDrawable) footer.getBackground()).setBottomInset(
-                            Math.max(0, footerHeight - visibleHeight) + Ui.dp(activity, 8f));
+                            footerGlassBottomInset(footerHeight, visibleHeight));
                 }
             }
         }
@@ -1514,47 +1881,101 @@ final class ChatGlassHook {
         // isShown() reports false for this panel even while it is painted (the
         // footer sits at a layout position off the bottom of the window and is
         // slid into view), so visibility has to be judged by flags and size.
-        boolean emojiOpen = isLaidOutVisible(smileyPanel);
         boolean plusOpen = isLaidOutVisible(resolveFooterPanel());
-        boolean anyPanelOpen = emojiOpen || plusOpen;
+        // Temporary: log the real geometry every 1.5s so the capture size can be
+        // derived from measurements instead of guesses.
+        dumpChatLayout(smileyPanel);
         if (footer.getBackground() instanceof GlassBarDrawable) {
             GlassBarDrawable glass = (GlassBarDrawable) footer.getBackground();
             if (footerHeight > 0 && lastVisibleFooterHeight > 0) {
-                glass.setBottomInset(Math.max(0, footerHeight - lastVisibleFooterHeight)
-                        + Ui.dp(activity, 8f));
+                glass.setBottomInset(
+                        footerGlassBottomInset(footerHeight, lastVisibleFooterHeight));
             }
             if (plusOpen) {
                 clearLargePanelBackgrounds(footerBottom, 0);
                 clearLargePanelBackgrounds(footerPanel, 0);
             }
         }
-        // One card: the input row squares its bottom off against the panel.
+        // The input row stays a full capsule even while a panel is open: the
+        // panel is a separate card now, not the bottom half of this one.
         if (inputRow != null && inputRow.getBackground() instanceof GlassFooterDrawable) {
-            float r = inputRow.getHeight() / 2f;
-            ((GlassFooterDrawable) inputRow.getBackground())
-                    .setRadii(r, anyPanelOpen ? 0f : r);
+            // Single line: exact capsule (half of the single-line height).
+            // Multi-line: keep that same corner radius, so the taller bar is a
+            // rounded rectangle with the capsule's rounding.
+            float r = inputCapsuleRadius > 0f
+                    ? inputCapsuleRadius : inputRow.getHeight() / 2f;
+            ((GlassFooterDrawable) inputRow.getBackground()).setRadii(r, r);
+        }
+        if (footerLiquid != null) {
+            float r = inputCapsuleRadius > 0f ? inputCapsuleRadius
+                    : (inputRow == null ? 0 : inputRow.getHeight() / 2f);
+            com.wechatglass.liquid.LiquidPanelFactory.setCornerRadius(footerLiquid, r);
         }
 
-        applyListPadding(lastVisibleFooterHeight > 0 ? lastVisibleFooterHeight : footerHeight);
-        applyInputHeight();
+        if (!panelOpen) {
+            applyListPadding(lastVisibleFooterHeight > 0 ? lastVisibleFooterHeight : footerHeight);
+            applyInputHeight();
+        }
         scanPanels(true);
         styleEmojiPanel();
         styleFooterPanel();
-        ensureNavFiller();
         debugDumpIfRequested(smileyPanel);
     }
 
-    /** Periodic tree dump while debug.wxglass.panel.log=1; 1 per 2s. */
-    private void debugDumpIfRequested(View emojiPanel) {
+    private long lastLayoutDump;
+
+    /**
+     * One layout line while a panel is open: where the message list, the footer
+     * and the panel really are, in screen pixels. Used to size the glass capture
+     * without guessing.
+     */
+    private void dumpChatLayout(View panel) {
         long now = android.os.SystemClock.uptimeMillis();
-        if (now - lastTreeDump < 2000L) {
+        if (now - lastLayoutDump < 1500L) {
             return;
         }
-        lastTreeDump = now;
-        if (!"1".equals(prop("debug.wxglass.panel.log"))) {
+        lastLayoutDump = now;
+        StringBuilder sb = new StringBuilder("LAYOUT screen=")
+                .append(decor == null ? 0 : decor.getHeight())
+                .append(" visibleFooter=").append(lastVisibleFooterHeight)
+                .append(" origBottomMargin=").append(footerOriginalBottomMargin);
+        appendLayout(sb, "root", chatRoot);
+        appendLayout(sb, "content", contentFrame);
+        appendLayout(sb, "scroll", scrollLayout);
+        appendLayout(sb, "chatContent", chatContentGroup);
+        appendLayout(sb, "list", list);
+        appendLayout(sb, "footer", footer);
+        appendLayout(sb, "panelEmoji", panel);
+        appendLayout(sb, "panelPlus", resolveFooterPanel());
+        Log.i(TAG, sb.toString());
+    }
+
+    private static void appendLayout(StringBuilder sb, String name, View v) {
+        sb.append(' ').append(name).append('=');
+        if (v == null) {
+            sb.append("null");
             return;
         }
-        dumpPanelChain(emojiPanel, emojiPanel != null && emojiPanel.isShown());
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        sb.append(v.getClass().getSimpleName())
+                .append(' ').append(v.getWidth()).append('x').append(v.getHeight())
+                .append(" @").append(loc[0]).append(',').append(loc[1])
+                .append(" top=").append(v.getTop())
+                .append(" sy=").append(v.getScrollY())
+                .append(" ty=").append(Math.round(v.getTranslationY()))
+                .append(" pad=").append(v.getPaddingTop()).append('/').append(v.getPaddingBottom())
+                .append(" vis=").append(v.getVisibility())
+                .append(" a=").append(v.getAlpha());
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) lp;
+            sb.append(" m=").append(m.topMargin).append('/').append(m.bottomMargin);
+        }
+    }
+
+    private void debugDumpIfRequested(View emojiPanel) {
+        // Debug tree dumps removed from shipped builds.
     }
 
     private static String prop(String key) {
@@ -1568,54 +1989,11 @@ final class ChatGlassHook {
         }
     }
 
-    private int navigationBarHeight() {
-        int nav = 0;
-        android.view.WindowInsets insets = decor == null ? null : decor.getRootWindowInsets();
-        if (insets != null) {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                nav = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
-            } else {
-                nav = insets.getSystemWindowInsetBottom();
-            }
-        }
-        if (nav <= 0 && scrollLayout != null && decor != null) {
-            nav = decor.getHeight() - scrollLayout.getHeight();
-        }
-        return nav;
-    }
-
-    private void ensureNavFiller() {
-        if (!(decor instanceof ViewGroup)) return;
-        int nav = navigationBarHeight();
-        if (nav <= 0) {
-            if (navFiller != null) navFiller.setVisibility(View.GONE);
-            return;
-        }
-        if (navFiller == null) {
-            View fill = new View(activity);
-            fill.setClickable(false);
-            fill.setFocusable(false);
-            fill.setBackground(new GlassBarDrawable(renderer, fill, 0f,
-                    tint, border, 0));
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, nav, Gravity.BOTTOM);
-            ((ViewGroup) decor).addView(fill, lp);
-            navFiller = fill;
-        } else {
-            ViewGroup.LayoutParams lp = navFiller.getLayoutParams();
-            if (lp.height != nav) {
-                lp.height = nav;
-                navFiller.setLayoutParams(lp);
-            }
-            navFiller.setVisibility(View.VISIBLE);
-        }
-    }
-
     /**
-     * The "+"/更多 panel: same liquid glass as the emoji panel. It used to get a
+     * The "+"/鏇村 panel: same liquid glass as the emoji panel. It used to get a
      * {@link GlassBarDrawable}, which is flat, and it was only ever called from
      * nowhere, so the panel itself was transparent over the footer's opaque
-     * fill — a white slab.
+     * fill 鈥?a white slab.
      */
     private void styleFooterPanel() {
         logPanelStyle("plus", footerPanel);
@@ -1637,11 +2015,11 @@ final class ChatGlassHook {
     }
 
     /**
-     * Gives the 笑脸/表情 panel the same liquid glass as the top islands.
+     * Gives the 绗戣劯/琛ㄦ儏 panel the same liquid glass as the top islands.
      *
      * <p>It used to get a {@link GlassBarDrawable}, which is the flat path:
      * {@code GlassRenderer.setGlassEnabled} pins {@code glass=false}, so that
-     * drawable paints {@link #tint} — an opaque white — over the panel and over
+     * drawable paints {@link #tint} 鈥?an opaque white 鈥?over the panel and over
      * whatever sat behind it. Nothing about that could ever blur.
      *
      * <p>The panel is <em>in</em> the footer, below the message list, so no chat
@@ -1738,7 +2116,7 @@ final class ChatGlassHook {
      * A panel is "open" when it is laid out with a size and not GONE/INVISIBLE.
      * {@code isShown()} cannot be used: WeChat keeps the footer at a layout
      * position below the window and slides it in, so isShown() reports false for
-     * a panel that is plainly on screen — gating on it silently skipped the
+     * a panel that is plainly on screen 鈥?gating on it silently skipped the
      * glass pass and left the panel transparent after the first re-open.
      */
     private static boolean isLaidOutVisible(View view) {
@@ -1751,7 +2129,7 @@ final class ChatGlassHook {
 
     /**
      * The "+" panel is inflated lazily (ViewStub) and re-created by WeChat, so a
-     * cached reference can point at a view that is no longer in the tree — the
+     * cached reference can point at a view that is no longer in the tree 鈥?the
      * panel then silently stops being styled and renders transparent. Re-resolve
      * whenever the cached view is gone or detached.
      */
@@ -1761,7 +2139,7 @@ final class ChatGlassHook {
                 || footerPanel.getParent() == null)) {
             View found = Ui.findByClassContains(footer, "AppPanel");
             if (found == null) {
-                found = footer.findViewById(ID_FOOTER_PANEL);
+                found = footer.findViewById(wid("bhm", ID_FOOTER_PANEL));
             }
             if (found != null && found != footerPanel) {
                 footerPanel = found;
@@ -1856,20 +2234,30 @@ final class ChatGlassHook {
             return false;
         }
         float radius = Ui.dp(activity, 26f);
+        // The panel is its own floating card: a 6dp gap above it separates it
+        // from the input row. Sides stay flush with the footer margins.
+        float gap = Ui.dp(activity, 6f);
+        float side = 0f;
         boolean night = Ui.isNight(activity);
         android.graphics.drawable.Drawable bg = panel.getBackground();
         if (com.wechatglass.liquid.LiquidPanelFactory.isPanelGlass(bg)) {
-            com.wechatglass.liquid.LiquidPanelFactory.setPanelRadii(bg, 0f, radius);
+            com.wechatglass.liquid.LiquidPanelFactory.setPanelRadii(bg, radius, radius);
+            com.wechatglass.liquid.LiquidPanelFactory.setPanelInsets(bg, gap, side);
+            com.wechatglass.liquid.LiquidPanelFactory.setPanelContent(bg, list);
+            updatePanelCapture(panel);
             com.wechatglass.liquid.LiquidPanelFactory.setPanelTheme(bg, night);
             keepPanelPainting(panel, bg);
             return true;
         }
         android.graphics.drawable.Drawable glass =
                 com.wechatglass.liquid.LiquidPanelFactory.createPanelGlass(
-                        panel, chatContentGroup, night, 0f, radius);
+                        panel, chatContentGroup, night, radius, radius);
         if (glass == null) {
             return false;
         }
+        com.wechatglass.liquid.LiquidPanelFactory.setPanelInsets(glass, gap, side);
+        com.wechatglass.liquid.LiquidPanelFactory.setPanelContent(glass, list);
+        updatePanelCapture(panel);
         panel.setBackground(glass);
         android.util.Log.i(TAG, "panel glass set on " + panel.getClass().getSimpleName()
                 + "@" + Integer.toHexString(System.identityHashCode(panel))
@@ -1877,6 +2265,284 @@ final class ChatGlassHook {
                 + " h=" + panel.getHeight());
         keepPanelPainting(panel, glass);
         return true;
+    }
+
+    /** Scrolls the conversation to the newest message (used when a panel opens). */
+    private void scrollListToBottom() {
+        final View target = list;
+        if (target == null) {
+            Log.i(TAG, "scrollToBottom skip: list=null");
+            return;
+        }
+        target.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    // Reflection only: the module's classloader cannot resolve
+                    // androidx.recyclerview (it lives in WeChat's loader).
+                    Class<?> cls = target.getClass();
+                    if (cls.getName().contains("RecyclerView")) {
+                        Object adapter = cls.getMethod("getAdapter").invoke(target);
+                        int count = -1;
+                        if (adapter != null) {
+                            count = (Integer) adapter.getClass()
+                                    .getMethod("getItemCount").invoke(adapter);
+                        }
+                        if (count > 0) {
+                            Object lm = cls.getMethod("getLayoutManager").invoke(target);
+                            boolean scrolled = false;
+                            if (lm != null) {
+                                try {
+                                    lm.getClass()
+                                            .getMethod("scrollToPositionWithOffset",
+                                                    int.class, int.class)
+                                            .invoke(lm, count - 1, 0);
+                                    scrolled = true;
+                                } catch (Throwable ignored) {
+                                    try {
+                                        lm.getClass()
+                                                .getMethod("scrollToPosition", int.class)
+                                                .invoke(lm, count - 1);
+                                        scrolled = true;
+                                    } catch (Throwable ignored2) {
+                                    }
+                                }
+                            }
+                            Log.i(TAG, "scrollToBottom rv count=" + count
+                                    + " lm=" + (lm == null ? "null"
+                                    : lm.getClass().getSimpleName())
+                                    + " viaLm=" + scrolled);
+                            if (!scrolled) {
+                                cls.getMethod("scrollToPosition", int.class)
+                                        .invoke(target, count - 1);
+                            }
+                            cls.getMethod("scrollBy", int.class, int.class)
+                                    .invoke(target, 0, 200000);
+                        }
+                    } else if (target instanceof android.widget.ListView) {
+                        android.widget.ListView lv = (android.widget.ListView) target;
+                        android.widget.ListAdapter adapter = lv.getAdapter();
+                        int count = adapter == null ? -1 : adapter.getCount();
+                        if (count > 0) {
+                            lv.setSelection(count - 1);
+                        }
+                        Log.i(TAG, "scrollToBottom lv count=" + count);
+                    } else {
+                        Log.i(TAG, "scrollToBottom unsupported " + cls.getName());
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "scrollToBottom failed", t);
+                }
+            }
+        }, 120L);
+    }
+
+    /**
+     * WeChat slides the message list up by the panel height when a panel opens.
+     * This keeps the list visually in place by applying the exact inverse, frame
+     * by frame — so the panel really floats above live messages instead of over
+     * wallpaper, and nothing jumps when it opens or closes.
+     */
+    private void installListCounterShift() {
+        if (list == null || decor == null) {
+            return;
+        }
+        final View listView = list;
+        decor.getViewTreeObserver().addOnPreDrawListener(
+                new ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        if (!attached) {
+                            return true;
+                        }
+                        int[] ll = new int[2];
+                        listView.getLocationOnScreen(ll);
+                        float current = listView.getTranslationY();
+                        // Position without our own translation.
+                        float base = ll[1] - current;
+                        float target = base < -1f ? -base : 0f;
+                        float screenH = decor.getHeight();
+                        if (screenH > 0 && target > screenH) {
+                            target = 0f;
+                        }
+                        if (Math.abs(target - current) > 0.5f) {
+                            listView.setTranslationY(target);
+                        }
+                        return true;
+                    }
+                });
+    }
+
+    /** Height of whichever panel is open, 0 when none. */
+    private int openPanelHeight() {
+        if (footer == null) {
+            return 0;
+        }
+        View emoji = Ui.findByClassContains(footer, "SmileyPanelImpl");
+        if (isLaidOutVisible(emoji)) {
+            return emoji.getHeight();
+        }
+        View plus = resolveFooterPanel();
+        return isLaidOutVisible(plus) ? plus.getHeight() : 0;
+    }
+
+    /** True while the emoji or "+" panel (including its drawer) is open. */
+    private boolean isPanelOpen() {
+        if (footer == null) {
+            return false;
+        }
+        return isLaidOutVisible(Ui.findByClassContains(footer, "SmileyPanelImpl"))
+                || isLaidOutVisible(resolveFooterPanel());
+    }
+
+    /**
+     * The full-screen sticker drawer covers the chat, so the floating top bar
+     * (back / title / menu and their glass pills) is hidden while it is open.
+     * Drawer mode is detected from the panel's own position: it reaches the
+     * upper third of the screen, unlike the normal bottom sheet.
+     */
+    private void updateDrawerChrome(boolean panelOpen) {
+        boolean drawer = false;
+        if (panelOpen) {
+            View panel = Ui.findByClassContains(footer, "SmileyPanelImpl");
+            if (!isLaidOutVisible(panel)) {
+                panel = resolveFooterPanel();
+            }
+            if (isLaidOutVisible(panel) && decor != null && decor.getHeight() > 0) {
+                int[] loc = new int[2];
+                panel.getLocationOnScreen(loc);
+                drawer = loc[1] < decor.getHeight() * 0.35f;
+            }
+        }
+        if (drawer == drawerChromeHidden) {
+            return;
+        }
+        drawerChromeHidden = drawer;
+        setTopChromeVisible(!drawer);
+    }
+
+    /** Shows or hides the three floating chips and the glass pills behind them. */
+    private void setTopChromeVisible(boolean visible) {
+        if (topGlassLayer != null) {
+            topGlassLayer.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+        View[] chips = {backChip, titleChip, menuChip};
+        for (View chip : chips) {
+            if (chip == null) {
+                continue;
+            }
+            chip.setVisibility(visible ? View.VISIBLE : View.GONE);
+            ViewParent parent = chip.getParent();
+            if (parent instanceof ViewGroup) {
+                ViewGroup host = (ViewGroup) parent;
+                for (int i = 0; i < host.getChildCount(); i++) {
+                    View child = host.getChildAt(i);
+                    if (child.getTag() == chip) {
+                        child.setVisibility(visible ? View.VISIBLE : View.GONE);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Hands the footer's margins back to WeChat while a panel is open. */
+    private void restoreFooterLayout() {
+        if (footer == null) {
+            return;
+        }
+        ViewGroup.LayoutParams params = footer.getLayoutParams();
+        if (params instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) params;
+            lp.topMargin = footerOriginalTopMargin == Integer.MIN_VALUE
+                    ? 0 : footerOriginalTopMargin;
+            // Keep the 10dp side gap even while WeChat owns the vertical layout:
+            // otherwise the input row and panel run flush into the screen edges.
+            lp.leftMargin = Ui.dp(activity, 10f);
+            lp.rightMargin = Ui.dp(activity, 10f);
+            if (footerOriginalBottomMargin != Integer.MIN_VALUE) {
+                lp.bottomMargin = footerOriginalBottomMargin;
+            }
+            footer.setLayoutParams(lp);
+        }
+    }
+
+    /**
+     * The panel lifts the page and leaves its own strip of root background at the
+     * bottom. Let the chat content grow to the screen bottom instead of painting a
+     * colour over the gap: the wallpaper then covers it naturally.
+     */
+    private void growPanelContent() {
+        if (panelContentGrown || chatContentGroup == null || decor == null) {
+            return;
+        }
+        int screen = decor.getHeight();
+        if (screen <= 0) {
+            return;
+        }
+        panelContentGrown = true;
+        chatContentGroup.setMinimumHeight(screen);
+        chatContentGroup.requestLayout();
+    }
+
+    private void restorePanelContent() {
+        if (!panelContentGrown || chatContentGroup == null) {
+            return;
+        }
+        panelContentGrown = false;
+        chatContentGroup.setMinimumHeight(0);
+        chatContentGroup.requestLayout();
+    }
+
+    /**
+     * Tells the panel glass which screen rectangle to sample. Called from the
+     * 600ms ticket (and on layout); no per-frame tracking, so the rectangle only
+     * changes a few times per second and the glass cannot flicker.
+     */
+    private void updatePanelCapture(View panel) {
+        if (panel == null) {
+            return;
+        }
+        android.graphics.drawable.Drawable bg = panel.getBackground();
+        if (!com.wechatglass.liquid.LiquidPanelFactory.isPanelGlass(bg)) {
+            return;
+        }
+        int[] pl = new int[2];
+        panel.getLocationOnScreen(pl);
+        int screenH = decor == null ? 0 : decor.getHeight();
+        if (screenH > 0 && pl[1] > screenH * 3 / 4) {
+            // Still parked below the screen while opening: keep the last rect.
+            return;
+        }
+        int gapPx = Math.round(Ui.dp(activity, 6f));
+        int capH = Math.max(1, panel.getHeight() - gapPx);
+        com.wechatglass.liquid.LiquidPanelFactory.setPanelCaptureRect(
+                bg, pl[0], pl[1] + gapPx,
+                Math.max(1, panel.getWidth()),
+                capH);
+    }
+
+    /**
+     * Asks the open panel to repaint, from the 600ms tick — not from a layout
+     * callback. Invalidating inside onLayoutChange re-enters layout and freezes
+     * the panel's drag gesture (the drawer sticks at the top).
+     */
+    private void nudgeOpenPanel() {
+        if (footer == null) {
+            return;
+        }
+        View emoji = Ui.findByClassContains(footer, "SmileyPanelImpl");
+        if (isLaidOutVisible(emoji)) {
+            com.wechatglass.liquid.LiquidPanelFactory
+                    .invalidatePanelCapture(emoji.getBackground());
+            emoji.postInvalidateOnAnimation();
+            return;
+        }
+        View plus = resolveFooterPanel();
+        if (isLaidOutVisible(plus)) {
+            com.wechatglass.liquid.LiquidPanelFactory
+                    .invalidatePanelCapture(plus.getBackground());
+            plus.postInvalidateOnAnimation();
+        }
     }
 
     /** Rate limit for the repaint watchdog's log line. */
@@ -1892,7 +2558,7 @@ final class ChatGlassHook {
      * during that slide, and afterwards the subtree stops being painted, so a
      * background applied after that first frame never reaches the screen. That
      * is the "glass on the first open only" bug, and it is object-based on
-     * purpose — no class name is involved.
+     * purpose 鈥?no class name is involved.
      *
      * <p>Only the open transition forces the pass. An idle watchdog was tried
      * and rejected: waiting for the drawable to go quiet delayed the glass by
@@ -1924,26 +2590,7 @@ final class ChatGlassHook {
 
     /** Rate-limited state line so a panel that stops being styled is visible. */
     private void logPanelStyle(String tag, View panel) {
-        if (!"1".equals(prop("debug.wxglass.panel.log"))) {
-            return;
-        }
-        long now = android.os.SystemClock.uptimeMillis();
-        if (now - lastPanelStyleLog < 900L) {
-            return;
-        }
-        lastPanelStyleLog = now;
-        android.util.Log.i(TAG, "style " + tag
-                + " panel=" + (panel == null ? "null"
-                : panel.getClass().getSimpleName() + "@"
-                + Integer.toHexString(System.identityHashCode(panel)))
-                + " vis=" + (panel == null ? -1 : panel.getVisibility())
-                + " size=" + (panel == null ? 0 : panel.getWidth()) + "x"
-                + (panel == null ? 0 : panel.getHeight())
-                + " parent=" + (panel == null || panel.getParent() == null
-                ? "null" : "ok")
-                + " attached=" + (panel != null && panel.isAttachedToWindow())
-                + " bg=" + (panel == null ? "null"
-                : String.valueOf(panel.getBackground()).replace("com.wechatglass.", "")));
+        // Diagnostics removed from shipped builds.
     }
 
     private void styleEmojiPanel() {
@@ -1976,7 +2623,7 @@ final class ChatGlassHook {
         watchPanel(panel);
         ensurePanelGlass(panel);
         if (footer.getBackground() instanceof GlassBarDrawable) {
-            ((GlassBarDrawable) footer.getBackground()).setRadii(radius, 0f);
+            ((GlassBarDrawable) footer.getBackground()).setRadii(radius, radius);
         }
         clearEmojiBackgrounds(panel, 0);
         View tabBar = Ui.findByClassContains(panel, "RecyclerView");
@@ -2007,22 +2654,40 @@ final class ChatGlassHook {
         }
     }
 
-    private void applyInputHeight() {
-        if (footer == null) return;
-        View input = footer.findViewById(0x7f0a0f81);
-        if (input == null || !input.isShown() || input.getHeight() == 0) return;
-        View editView = null;
-        if (input instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) input;
+    private static View findVisibleEditText(View view, int depth) {
+        if (view == null || depth > 20) {
+            return null;
+        }
+        if (view instanceof android.widget.EditText && view.isShown()
+                && view.getWidth() > 0) {
+            return view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
-                View child = group.getChildAt(i);
-                if (child instanceof android.widget.EditText && child.isShown()) {
-                    editView = child;
-                    break;
+                View found = findVisibleEditText(group.getChildAt(i), depth + 1);
+                if (found != null) {
+                    return found;
                 }
             }
         }
+        return null;
+    }
+
+    private void applyInputHeight() {
+        if (footer == null) return;
+        View input = footer.findViewById(wid("bke", 0x7f0a0f81));
+        View editView = findVisibleEditText(footer, 0);
         if (editView == null) return;
+        // The input wrapper's resource id/name changed in WeChat 8.0.81. If the
+        // id lookup did not land on an ancestor of the real EditText, use the
+        // EditText's own parent (the edit capsule) — that is the view the old
+        // id used to address.
+        if (!(input instanceof ViewGroup) || !isDescendant(editView, input)) {
+            input = editView.getParent() instanceof View
+                    ? (View) editView.getParent() : null;
+        }
+        if (input == null || !input.isShown() || input.getHeight() == 0) return;
         android.widget.EditText edit = (android.widget.EditText) editView;
         int lines = Math.max(1, edit.getLineCount());
         int content = Math.max(1, edit.getLineHeight()) * lines;
@@ -2032,32 +2697,66 @@ final class ChatGlassHook {
         int extra = Math.max(0, target - content);
         int top = extra / 2;
         int bottom = extra - top;
+        if (lines <= 1 && inputRow != null && inputRow.getHeight() > 0) {
+            inputCapsuleRadius = inputRow.getHeight() / 2f;
+        }
         if (edit.getMinHeight() != target) edit.setMinHeight(target);
         if (edit.getPaddingTop() != top || edit.getPaddingBottom() != bottom) {
             edit.setPadding(edit.getPaddingLeft(), top, edit.getPaddingRight(), bottom);
         }
-        ViewGroup.LayoutParams lp = input.getLayoutParams();
-        if (lp != null && lp.height != target) {
-            lp.height = target;
-            input.setLayoutParams(lp);
-        }
-        View parent = (View) input.getParent();
-        if (parent != null) {
-            ViewGroup.LayoutParams pp = parent.getLayoutParams();
-            if (pp != null && pp.height != target) {
-                pp.height = target;
-                parent.setLayoutParams(pp);
-            }
-        }
+        // Do not force the wrapper/parent heights: 8.0.81's input background
+        // has its own insets, and overriding its container height squashes that
+        // tint layer. Letting the EditText's minHeight/padding drive a natural
+        // wrap_content height shortens the input without deforming the box; it
+        // also lets multi-line text grow the whole row (and the glass) cleanly.
     }
 
-    private void applyListPadding(int footerHeight) {
-        if (list == null || !listBaseSaved) {
+    /**
+     * Height of the navigation bar / gesture area. With the window now truly
+     * edge-to-edge this is the strip the footer has to be lifted by, and the
+     * area the chat wallpaper is allowed to paint behind.
+     */
+    private int navigationBarInset() {
+        if (decor == null) {
+            return 0;
+        }
+        android.view.WindowInsets insets = decor.getRootWindowInsets();
+        if (insets == null) {
+            return 0;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            return insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+        }
+        return insets.getSystemWindowInsetBottom();
+    }
+
+    /**
+     * Height the footer's own glass sheet should paint. Use the real visible
+     * input row, not footerHeight + negative bottom margin: on 8.0.81 those
+     * differ by ~38px, which left a flat tint band sticking out below the
+     * input capsule.
+     */
+    private int footerGlassBottomInset(int footerHeight, int fallbackVisible) {
+        int row = inputRow != null ? inputRow.getHeight() : 0;
+        if (row <= 0) {
+            row = Math.max(0, fallbackVisible - Ui.dp(activity, 8f));
+        }
+        return Math.max(0, footerHeight - row);
+    }
+
+    private void applyListPadding(int footerHeight) {        if (list == null || !listBaseSaved) {
             return;
         }
         int actionBarHeight = actionBar == null ? 0 : actionBar.getHeight();
-        int topPad = actionBarHeight + Ui.dp(activity, 6f);
-        int bottomPad = Math.max(0, footerHeight) + Ui.dp(activity, 14f);
+        // With the chat root reaching the status bar, the list needs the status
+        // inset itself. Subtract whatever padding the root still carries so the
+        // compensated position is the same during the hand-off frame.
+        int rootPadTop = chatRoot == null ? 0 : chatRoot.getPaddingTop();
+        int statusTop = Math.max(0, Ui.statusBarHeight(decor) - rootPadTop);
+        int topPad = actionBarHeight + Ui.dp(activity, 6f) + statusTop;
+        int navInset = chatRootReachesBottom() ? navigationBarInset() : 0;
+        int bottomPad = Math.max(0, footerHeight) + navInset
+                + Ui.dp(activity, 14f);
         int expectedTop = listBaseTop + topPad;
         int expectedBottom = listBaseBottom + bottomPad;
         if (list.getPaddingTop() == expectedTop
@@ -2076,7 +2775,13 @@ final class ChatGlassHook {
                 || actionBar.getHeight() <= 0) {
             return;
         }
-
+        // The chips are laid out in the ActionBar's local coordinates, but the
+        // status-bar clamp below compares against screen coordinates. If a
+        // layout pass runs while WeChat has briefly zeroed our translation
+        // (AOSP), the bar reads as y=0 and the chips get an extra status-bar
+        // offset — the "glass one bar too low" bug. Re-sync first so the clamp
+        // always sees the bar's final screen position.
+        syncTopBarOffset();
         int abWidth = actionBar.getWidth();
         int abHeight = actionBar.getHeight();
         int chipHeight = Ui.dp(activity, 44f);
@@ -2131,8 +2836,12 @@ final class ChatGlassHook {
         if (menuView != null && menuView.getWidth() > 0) {
             menuView.getLocationOnScreen(childLoc);
             int rawX = childLoc[0] - abLoc[0] - padLeft;
-            menuW = Math.max(chipHeight, menuView.getWidth() + Ui.dp(activity, 20f));
-            menuX = rawX + menuView.getWidth() - menuW + Ui.dp(activity, 8f);
+            // The menu's touch target grew in 8.0.81 (it is wider than the
+            // visible three-dot icon), so matching its width made the chip look
+            // stretched. Keep the same 44dp circle as the back/menu chips and
+            // centre it over the native icon.
+            menuW = chipHeight;
+            menuX = rawX + Math.max(0, (menuView.getWidth() - menuW) / 2);
         } else {
             menuW = chipHeight;
             menuX = abWidth - menuW - Ui.dp(activity, 8f);
@@ -2221,6 +2930,7 @@ final class ChatGlassHook {
 
     private void destroy() {
         attached = false;
+        destroyed = true;
         handler.removeCallbacksAndMessages(null);
         if (globalLayoutListener != null && decor != null) {
             decor.getViewTreeObserver().removeOnGlobalLayoutListener(globalLayoutListener);
@@ -2234,6 +2944,15 @@ final class ChatGlassHook {
             ((ViewGroup) statusScrim.getParent()).removeView(statusScrim);
         }
         statusScrim = null;
+        removeFromParent(topProgressiveBlur);
+        topProgressiveBlur = null;
+        removeFromParent(bottomProgressiveBlur);
+        bottomProgressiveBlur = null;
+        removeFromParent(topGlassLayer);
+        topGlassLayer = null;
+        removeFromParent(footerLiquid);
+        footerLiquid = null;
+        footerLiquidBackdrop = null;
         if (list != null && listBaseSaved) {
             list.setPadding(listBaseLeft, listBaseTop, listBaseRight, listBaseBottom);
         }
@@ -2243,6 +2962,16 @@ final class ChatGlassHook {
         }
         if (actionBar instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) actionBar;
+            // Liquid pills are tagged with their chip object; sweep them and
+            // any other glass child so a reused ActionBar never keeps a
+            // previous chat's glass layer (the "double top bar" on re-entry).
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.getTag() instanceof GlassChipView
+                        || child.getClass().getName().startsWith("com.wechatglass.liquid")) {
+                    group.removeViewAt(i);
+                }
+            }
             if (backChip != null) {
                 group.removeView(backChip);
             }
@@ -2253,13 +2982,13 @@ final class ChatGlassHook {
                 group.removeView(menuChip);
             }
         }
-        if (navFiller != null) {
-            if (navFiller.getParent() instanceof ViewGroup) {
-                ((ViewGroup) navFiller.getParent()).removeView(navFiller);
-            }
-            navFiller = null;
-        }
         restoreActionBarParent();
+    }
+
+    private static void removeFromParent(View view) {
+        if (view != null && view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
     }
 
     /** Put the chat ActionBar back where WeChat had it before we reparented it. */
@@ -2332,3 +3061,4 @@ final class ChatGlassHook {
         return Math.max(min, Math.min(value, max));
     }
 }
+

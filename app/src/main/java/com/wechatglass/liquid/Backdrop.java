@@ -63,7 +63,7 @@ final class Backdrop {
         // bottom of the content — is otherwise never drawn, and transparent
         // black turns into solid black once it goes through the blur.
         c.drawColor(night ? 0xFF111111 : 0xFFF7F7F7);
-        if (captureWallpaper && sWallpaper != null) {
+        if (captureWallpaper && sWallpaper != null && !sWallpaper.isRecycled()) {
             android.view.View root = pager.getRootView();
             int sw = root.getWidth(), sh = root.getHeight();
             if (sw > 0 && sh > 0) {

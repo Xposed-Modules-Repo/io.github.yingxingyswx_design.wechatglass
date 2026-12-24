@@ -34,6 +34,19 @@ class M3ContactsPage extends M3PageBase {
 
     M3ContactsPage(Context context, String title) {
         super(context, title);
+        // Content starts below the large app bar; it must not run under the
+        // status bar or the title.
+        list.setPadding(0, 0, 0, M3Theme.dp(context, 96f));
+
+        View bottomBlur = com.wechatglass.liquid.LiquidPanelFactory.createProgressiveBlur(
+                context, list, scheme.dark, 16f, true);
+        if (bottomBlur != null) {
+            FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, M3Theme.dp(context, 116f));
+            bottomLp.gravity = Gravity.BOTTOM;
+            addView(bottomBlur, indexOfChild(list) + 1, bottomLp);
+        }
+
         list.setAdapter(adapter);
         indexBar = new LinearLayout(context);
         indexBar.setOrientation(LinearLayout.VERTICAL);
@@ -57,6 +70,16 @@ class M3ContactsPage extends M3PageBase {
                 return true;
             }
         });
+    }
+
+    @Override
+    protected void onStatusBarInsetChanged(int topBar) {
+        if (indexBar != null && indexBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) indexBar.getLayoutParams();
+            lp.topMargin = topBar;
+            indexBar.setLayoutParams(lp);
+        }
     }
 
     /** Rebuilds rows from the index; the native page supplies the entry rows. */

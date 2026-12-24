@@ -86,6 +86,14 @@ public final class LiquidGlassInstaller {
     /** Geometry the droplet's size and offset were last computed against. */
     private static int sDropletGeometryKey;
     private static boolean sDropletLogged;
+    /** Independent circular plus at the far right of the native tab pill. */
+    private static WeakReference<View> sPlusRef = new WeakReference<>(null);
+    private static WeakReference<ViewGroup> sPlusParentRef = new WeakReference<>(null);
+    private static WeakReference<android.widget.ImageView> sPlusIconRef =
+            new WeakReference<>(null);
+    private static boolean sPlusIconNative;
+    private static int sPlusIconNight = -1;
+    private static long sPlusIconTryAt;
 
     private LiquidGlassInstaller() {
     }
@@ -152,6 +160,18 @@ public final class LiquidGlassInstaller {
                 });
     }
 
+    /** Hides the home bottom bar while an embedded chat owns LauncherUI. */
+    public static void setHomeBarVisible(boolean visible) {
+        LiquidGlassHostLayout host = sHostRef.get();
+        if (host != null) {
+            host.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+        View plus = sPlusRef.get();
+        if (plus != null) {
+            plus.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
     public static void scheduleInstall(Activity activity) {
         // Kept for extendUnderNavBar: WeChat's views hand out a context that does
         // not wrap the Activity, so the window is not reachable from them.
@@ -206,6 +226,7 @@ public final class LiquidGlassInstaller {
 
     /** Drops references to a previous Activity's views so a relaunch reinstalls. */
     private static void resetState() {
+        removePlus();
         sHostRef = new WeakReference<>(null);
         sTabViewRef = new WeakReference<>(null);
         sGlassRef = new WeakReference<>(null);
@@ -355,6 +376,12 @@ public final class LiquidGlassInstaller {
         sBarHeight = barHeight;
         sLastIndex = -1;
 
+        try {
+            installPlus(sActivityRef.get(), parent, backdrop, host, ctx, density, barHeight);
+        } catch (Throwable t) {
+            LiquidTabLog.logErr("could not add the liquid plus button", t);
+        }
+
         TabBarBridge.tryHookPager(backdrop);
 
         // Cosmetic cleanup cannot invalidate the structural install. If an app
@@ -424,6 +451,7 @@ public final class LiquidGlassInstaller {
             ViewGroup parent, View tabView, LiquidGlassHostLayout host,
             int index, ViewGroup.LayoutParams originalLp) {
         try {
+            removePlus();
             if (tabView.getParent() instanceof ViewGroup
                     && tabView.getParent() != parent) {
                 ((ViewGroup) tabView.getParent()).removeView(tabView);
@@ -1281,7 +1309,153 @@ public final class LiquidGlassInstaller {
         if (glass != null) {
             glass.setAlpha(gone ? 0f : alpha);
         }
+        View plus = sPlusRef.get();
+        if (plus != null) {
+            plus.setTranslationY(host.getTranslationY());
+            plus.setAlpha(gone ? 0f : alpha);
+        }
         host.setShadowOffsetY(gone ? Float.MAX_VALUE : ty, alpha);
+    }
+
+    /** Creates the independent circular plus as a sibling of the native pill. */
+    private static void installPlus(Activity activity, final ViewGroup parent,
+                                    ViewGroup backdrop, LiquidGlassHostLayout host,
+                                    Context ctx, float density, int barHeight) {
+        removePlus();
+        int size = barHeight > 0 ? barHeight : Math.round(56f * density);
+        if (size <= 0 || parent == null || backdrop == null) {
+            return;
+        }
+        boolean night = (ctx.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        View glass = com.wechatglass.liquid.LiquidPanelFactory.createRounded(
+                ctx, backdrop, density, night, size / 2f);
+        if (glass == null) {
+            return;
+        }
+        FrameLayout box = new FrameLayout(ctx);
+        box.addView(glass, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        android.widget.ImageView icon = new android.widget.ImageView(ctx);
+        icon.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        int iconSize = Math.max(1, Math.round(size * 0.44f));
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(
+                iconSize, iconSize, android.view.Gravity.CENTER);
+        box.addView(icon, iconLp);
+        icon.bringToFront();
+        icon.setElevation(1f);
+        icon.setImageDrawable(new WalletIconDrawable());
+        icon.setColorFilter(night ? android.graphics.Color.WHITE : 0xFF1A1A1A);
+        sPlusIconNative = true;
+        sPlusIconNight = night ? 1 : 0;
+        sPlusIconTryAt = 0L;
+        sPlusIconRef = new WeakReference<>(icon);
+        box.setClickable(true);
+        box.setFocusable(true);
+        box.setContentDescription("更多功能按钮");
+        box.setOnClickListener(v -> {
+            Activity a = sActivityRef.get();
+            if (a != null) {
+                com.wechatglass.HomePlusBridge.performPlus(a);
+            }
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                size, size, android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT);
+        parent.addView(box, lp);
+        box.setVisibility(View.INVISIBLE);
+        sPlusRef = new WeakReference<>(box);
+        sPlusParentRef = new WeakReference<>(parent);
+        syncPlusGeometry(host);
+    }
+
+    /** Keeps the plus aligned to the visible pill and makes room by shifting it left. */
+    private static void syncPlusGeometry(LiquidGlassHostLayout host) {
+        View plus = sPlusRef.get();
+        ViewGroup parent = sPlusParentRef.get();
+        if (plus == null || parent == null || plus.getParent() != parent) {
+            if (host != null) {
+                host.setTranslationX(0f);
+            }
+            return;
+        }
+        int parentW = parent.getWidth();
+        int hostW = host.getWidth();
+        if (parentW <= 0 || hostW <= 0) {
+            return;
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) plus.getLayoutParams();
+        int size = lp.width;
+        int gap = Math.round(12f * host.getResources().getDisplayMetrics().density);
+        boolean fits = parentW >= hostW + size + gap;
+        if (!fits) {
+            host.setTranslationX(0f);
+            if (plus.getVisibility() != View.GONE) {
+                plus.setVisibility(View.GONE);
+            }
+            return;
+        }
+        float tx = -(size + gap) / 2f;
+        if (host.getTranslationX() != tx) {
+            host.setTranslationX(tx);
+        }
+        int right = (parentW - hostW - size - gap) / 2 + host.shadowPad();
+        int bottom = Math.round(GlassConfig.barOffsetDp
+                * host.getResources().getDisplayMetrics().density) + sNavigationInset;
+        boolean changed = lp.rightMargin != right || lp.bottomMargin != bottom;
+        if (changed) {
+            lp.rightMargin = Math.max(0, right);
+            lp.bottomMargin = Math.max(0, bottom);
+            plus.setLayoutParams(lp);
+        }
+        View tab = sTabViewRef.get();
+        boolean visible = tab != null && tab.getVisibility() == View.VISIBLE;
+        int visibility = visible ? View.VISIBLE : View.GONE;
+        if (plus.getVisibility() != visibility) {
+            plus.setVisibility(visibility);
+        }
+    }
+
+    private static void refreshPlusIcon() {
+        View plus = sPlusRef.get();
+        if (!(plus instanceof ViewGroup)) {
+            return;
+        }
+        Activity activity = sActivityRef.get();
+        android.widget.ImageView icon = sPlusIconRef.get();
+        if (activity == null || icon == null) {
+            return;
+        }
+        int night = (activity.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES ? 1 : 0;
+        if (sPlusIconNight == night) {
+            return;
+        }
+        icon.setImageDrawable(new WalletIconDrawable());
+        icon.setColorFilter(night == 1
+                ? android.graphics.Color.WHITE : 0xFF1A1A1A);
+        sPlusIconNight = night;
+    }
+
+    private static void removePlus() {
+        View plus = sPlusRef.get();
+        if (plus != null && plus.getParent() instanceof ViewGroup) {
+            try {
+                ((ViewGroup) plus.getParent()).removeView(plus);
+            } catch (Throwable ignored) {
+            }
+        }
+        LiquidGlassHostLayout host = sHostRef.get();
+        if (host != null) {
+            host.setTranslationX(0f);
+        }
+        sPlusRef = new WeakReference<>(null);
+        sPlusParentRef = new WeakReference<>(null);
+        sPlusIconRef = new WeakReference<>(null);
+        sPlusIconNative = false;
+        sPlusIconNight = -1;
+        sPlusIconTryAt = 0L;
     }
 
     /** Puts a layer back to GONE if the app re-showed it; reports once. */
@@ -1607,6 +1781,8 @@ public final class LiquidGlassInstaller {
                     return true;
                 }
                 followBarOffset(host);
+                syncPlusGeometry(host);
+                refreshPlusIcon();
                 if (scheduleTabStructureRefreshIfNeeded(host)) {
                     return true;
                 }

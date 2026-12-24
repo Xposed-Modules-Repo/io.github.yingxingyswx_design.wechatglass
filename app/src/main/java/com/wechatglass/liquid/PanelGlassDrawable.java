@@ -43,41 +43,24 @@ import android.view.ViewGroup;
 public final class PanelGlassDrawable extends Drawable {
 
     /**
-     * Blur radius, dp — LiquidGlassPanel's value, kept identical on purpose so
-     * the panel is the same material as the pills.
+     * Blur radius, dp. Lower than the pill value on purpose: the panel is a
+     * large sheet, and an 18dp blur swallowed the rim refraction completely.
      */
-    private static final float BLUR_DP = 18f;
+    private static final float BLUR_DP = 12f;
     /** KernelSU's vibrancy(): colorControls(saturation = 1.5). */
     private static final float SATURATION = 1.5f;
-    /** Rim refraction band, dp — LiquidGlassPanel's value. */
-    private static final float REFRACTION_DP = 24f;
-
-    private static final String LENS_SHADER = ""
-            + "uniform shader content;\n"
-            + "uniform float2 size;\n"
-            + "uniform float2 offset;\n"
-            + "uniform float4 cornerRadii;\n"
-            + "uniform float refractionHeight;\n"
-            + "uniform float refractionAmount;\n"
-            + "uniform float depthEffect;\n"
-            + LiquidGlassPanel.SDF_SOURCE
-            + "float circleMap(float x) { return 1.0 - sqrt(1.0 - x * x); }\n"
-            + "half4 main(float2 coord) {\n"
-            + "    float2 halfSize = size * 0.5;\n"
-            + "    float2 centeredCoord = (coord + offset) - halfSize;\n"
-            + "    float radius = radiusAt(coord, cornerRadii);\n"
-            + "    float sd = sdRoundedRect(centeredCoord, halfSize, radius);\n"
-            + "    if (-sd >= refractionHeight) { return content.eval(coord); }\n"
-            + "    sd = min(sd, 0.0);\n"
-            + "    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;\n"
-            + "    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));\n"
-            + "    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize,"
-            + "            gradRadius) + depthEffect * normalize(centeredCoord));\n"
-            + "    return content.eval(coord + d * grad);\n"
-            + "}\n";
+    /** Rim refraction band, dp. Wider than the pill's 24dp so it stays visible. */
+    private static final float REFRACTION_DP = 38f;
 
     private final View target;
     private final ViewGroup backdrop;
+    /**
+     * Live message list, drawn on top of the backdrop capture. The chat page
+     * paints the wallpaper above the list in its own z-order, so a plain
+     * backdrop capture can contain the wallpaper only; layering the list in
+     * explicitly makes the panel refract the messages that sit behind it.
+     */
+    private View contentView;
     private final float density;
     private final int pad;
 
@@ -98,6 +81,20 @@ public final class PanelGlassDrawable extends Drawable {
     private boolean night;
     private float topRadius;
     private float bottomRadius;
+    /**
+     * The glass card is painted inset inside the panel's bounds, so an open
+     * panel reads as its own floating card instead of the bottom half of the
+     * input row's card. Content still fills the view; only the material shrinks.
+     */
+    private float insetTop;
+    private float insetSide;
+    private final Rect glassBounds = new Rect();
+    /** Explicit on-screen capture rectangle; disables the bottom-align guess. */
+    private boolean explicitCapture;
+    private int capRectLeft;
+    private int capRectTop;
+    private int capRectW;
+    private int capRectH;
 
     private final Path clip = new Path();
     private final Path rimPath = new Path();
@@ -105,6 +102,8 @@ public final class PanelGlassDrawable extends Drawable {
     private final float[] radii = new float[8];
     private final Paint wash = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** WeChat-gray hairline around the card, so it reads as a surface. */
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint flat = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     PanelGlassDrawable(View target, ViewGroup backdrop, float density, boolean night,
@@ -120,7 +119,7 @@ public final class PanelGlassDrawable extends Drawable {
         this.bottomRadius = bottomRadius;
         if (Build.VERSION.SDK_INT >= LiquidGlassPanel.LENS_MIN_SDK) {
             try {
-                lens = new RuntimeShader(LENS_SHADER);
+                lens = new RuntimeShader(LiquidGlassPanel.LENS_SHADER);
             } catch (Throwable t) {
                 lens = null;
                 LiquidGlassModule.logErr("panel lens shader rejected", t);
@@ -143,6 +142,9 @@ public final class PanelGlassDrawable extends Drawable {
         rim.setStyle(Paint.Style.STROKE);
         rim.setStrokeWidth(Math.max(1f, density));
         rim.setColor(night ? 0x1FFFFFFF : 0x2EFFFFFF);
+        outline.setStyle(Paint.Style.STROKE);
+        outline.setStrokeWidth(Math.max(1f, density));
+        outline.setColor(night ? 0xFF3C3C3C : 0xFFD6D6D6);
         flat.setStyle(Paint.Style.FILL);
         flat.setColor(night ? 0xFF2C2C2C : 0xFFFFFFFF);
     }
@@ -179,21 +181,71 @@ public final class PanelGlassDrawable extends Drawable {
         }
         topRadius = top;
         bottomRadius = bottom;
-        Rect b = getBounds();
+        chain = null;
+        Rect b = glassRect(glassBounds);
         buildPaths(b.width(), b.height());
         captured = false;
         invalidateSelf();
     }
 
+    /**
+     * Insets the painted glass inside the view: {@code top} is the gap that
+     * separates the panel from the input row, {@code side} keeps it off the
+     * screen edges. Only the material moves; layout is never touched.
+     */
+    void setInsets(float top, float side) {
+        if (insetTop == top && insetSide == side) {
+            return;
+        }
+        insetTop = top;
+        insetSide = side;
+        chain = null;
+        Rect b = glassRect(glassBounds);
+        buildPaths(b.width(), b.height());
+        captured = false;
+        invalidateSelf();
+    }
+
+    /**
+     * Explicit on-screen rectangle of the panel, measured from the view itself.
+     * Once set, the capture no longer guesses from the backdrop's bottom edge.
+     */
+    void setCaptureRect(int left, int top, int w, int h) {
+        if (explicitCapture && capRectLeft == left && capRectTop == top
+                && capRectW == w && capRectH == h) {
+            return;
+        }
+        explicitCapture = true;
+        capRectLeft = left;
+        capRectTop = top;
+        capRectW = Math.max(1, w);
+        capRectH = Math.max(1, h);
+        captured = false;
+        chain = null;
+        invalidateSelf();
+    }
+
+    /** Bounds the glass is actually painted in, after the visual insets. */
+    private Rect glassRect(Rect out) {
+        Rect b = getBounds();
+        int left = b.left + Math.round(insetSide);
+        int right = Math.max(left, b.right - Math.round(insetSide));
+        int top = b.top + Math.round(insetTop);
+        int bottom = Math.max(top, b.bottom);
+        out.set(left, top, right, bottom);
+        return out;
+    }
+
     @Override
     protected void onBoundsChange(Rect bounds) {
-        buildPaths(bounds.width(), bounds.height());
+        Rect b = glassRect(glassBounds);
+        buildPaths(b.width(), b.height());
         captured = false;
     }
 
     /** Clip and rim live in bounds space; rebuilt only when those change. */
     private void buildPaths(int w, int h) {
-        Rect b = getBounds();
+        Rect b = glassRect(glassBounds);
         radii[0] = topRadius;
         radii[1] = topRadius;
         radii[2] = topRadius;
@@ -219,7 +271,7 @@ public final class PanelGlassDrawable extends Drawable {
     @Override
     public void draw(Canvas canvas) {
         lastDrawAt = android.os.SystemClock.uptimeMillis();
-        Rect b = getBounds();
+        Rect b = glassRect(glassBounds);
         int w = b.width();
         int h = b.height();
         if (w <= 0 || h <= 0) {
@@ -287,16 +339,19 @@ public final class PanelGlassDrawable extends Drawable {
         if (!raw) {
             canvas.drawPath(clip, wash);
             canvas.drawPath(rimPath, rim);
+            canvas.drawPath(rimPath, outline);
         }
     }
 
     private int drawsLogged;
     private long lastTune;
     private float tuneBlur = BLUR_DP;
-    // No wash: it read as a white film over the chat wallpaper. The panel is
-    // pure glass — blur, saturation and rim only. debug.wxglass.panel.wash can
-    // still raise it on device without a rebuild.
-    private int tuneWash = 0;
+    private int tuneWash = 51;
+    private int cfgBlur = -1;
+    private int cfgRefraction = -1;
+    private int cfgAmount = -1;
+    private int cfgWash = -1;
+    private int cfgSaturation = -1;
 
     /**
      * Live tuning from `adb shell setprop`, so the glass can be dialled in on
@@ -327,7 +382,8 @@ public final class PanelGlassDrawable extends Drawable {
     }
 
     private void applyWashColor() {
-        int rgb = night ? 0x2C2C2E : 0xF2F2F7;
+        // Exactly the input capsule's dye: 20% white in light, 20% black in dark.
+        int rgb = night ? 0x000000 : 0xFFFFFF;
         wash.setColor((tuneWash << 24) | rgb);
     }
 
@@ -360,6 +416,59 @@ public final class PanelGlassDrawable extends Drawable {
     }
 
     /**
+     * The message list painted behind the panel. Kept as an object (not a class
+     * name): whatever view the chat page uses to render messages is passed in.
+     */
+    void setContentView(View view) {
+        if (contentView == view) {
+            return;
+        }
+        contentView = view;
+        captured = false;
+        invalidateSelf();
+    }
+
+    /** Draws the live message list into the capture, above the backdrop fill. */
+    private void drawContent(RecordingCanvas rc, int nw, int nh, int capLeft, int capTop) {
+        View v = contentView;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) {
+            if (now - lastContentLog > 1000L) {
+                lastContentLog = now;
+                Log.i("WeChatGlass", "panel content skip view="
+                        + (v == null ? "null" : v.getClass().getSimpleName()
+                        + " " + v.getWidth() + "x" + v.getHeight()));
+            }
+            return;
+        }
+        int[] vl = new int[2];
+        v.getLocationOnScreen(vl);
+        float dx = vl[0] - (capLeft - pad);
+        float dy = vl[1] - (capTop - pad);
+        int save = rc.save();
+        rc.clipRect(0, 0, nw, nh);
+        rc.translate(dx, dy);
+        try {
+            v.draw(rc);
+            if (now - lastContentLog > 1000L) {
+                lastContentLog = now;
+                Log.i("WeChatGlass", "panel content drawn " + v.getClass().getSimpleName()
+                        + " " + v.getWidth() + "x" + v.getHeight()
+                        + " at " + vl[0] + "," + vl[1] + " d=" + (int) dx + "," + (int) dy);
+            }
+        } catch (Throwable t) {
+            if (now - lastContentLog > 1000L) {
+                lastContentLog = now;
+                Log.e("WeChatGlass", "panel content draw failed", t);
+            }
+        } finally {
+            rc.restoreToCount(save);
+        }
+    }
+
+    private long lastContentLog;
+
+    /**
      * Records the wallpaper right under the panel.
      *
      * <p>The panel's own screen position cannot be used for this. WeChat slides
@@ -377,16 +486,33 @@ public final class PanelGlassDrawable extends Drawable {
      * whole slide-in animation.
      */
     private void drawGlass(Canvas canvas, Rect b, int w, int h, boolean raw) {
-        int[] bl = new int[2];
-        backdrop.getLocationOnScreen(bl);
-        int bw = backdrop.getWidth();
-        int bh = backdrop.getHeight();
-        int capLeft = bl[0] + Math.max(0, (bw - w) / 2);
-        int capTop = bl[1] + Math.max(0, bh - h);
+        int capLeft;
+        int capTop;
+        int capW;
+        int capH;
+        if (explicitCapture) {
+            // Measured rectangle of the panel as it is on screen, 1:1 with the
+            // card. No bottom-align guess, so animation and insets cannot shift
+            // the sampled content.
+            capLeft = capRectLeft;
+            capTop = capRectTop;
+            capW = Math.max(1, capRectW);
+            capH = Math.max(1, capRectH);
+        } else {
+            int[] bl = new int[2];
+            backdrop.getLocationOnScreen(bl);
+            int bw = backdrop.getWidth();
+            int bh = backdrop.getHeight();
+            int gapPx = Math.round(insetTop);
+            capLeft = bl[0] + Math.max(0, (bw - w) / 2);
+            capTop = bl[1] + Math.max(0, bh - h - gapPx);
+            capW = w;
+            capH = h + gapPx;
+        }
 
-        int nw = w + pad * 2;
-        int nh = h + pad * 2;
-        boolean stale = !captured || capturedW != w || capturedH != h
+        int nw = capW + pad * 2;
+        int nh = capH + pad * 2;
+        boolean stale = !captured || capturedW != capW || capturedH != capH
                 || capturedAt[0] != capLeft || capturedAt[1] != capTop;
         if (stale) {
             node.setPosition(0, 0, nw, nh);
@@ -398,40 +524,66 @@ public final class PanelGlassDrawable extends Drawable {
                 // different photo than the page above it.
                 Backdrop.captureWallpaper = false;
                 Backdrop.draw(rc, backdrop, night, capLeft - pad, capTop - pad, nw, nh);
+                drawContent(rc, nw, nh, capLeft, capTop);
             } finally {
                 Backdrop.captureWallpaper = wallpaper;
                 node.endRecording();
             }
             capturedAt[0] = capLeft;
             capturedAt[1] = capTop;
-            capturedW = w;
-            capturedH = h;
+            capturedW = capW;
+            capturedH = capH;
             captured = true;
             LiquidGlassModule.logPanelCapture(nw, nh, capLeft, capTop);
         }
 
-        if (chain == null || chainW != w || chainH != h) {
+        android.content.Context ctx = target == null ? null : target.getContext();
+        int cfgB = com.wechatglass.HookConfig.glassBlur(ctx);
+        int cfgR = com.wechatglass.HookConfig.glassRefraction(ctx);
+        int cfgA = com.wechatglass.HookConfig.glassAmount(ctx);
+        int cfgWa = com.wechatglass.HookConfig.glassWash(ctx);
+        if (cfgB != cfgBlur || cfgR != cfgRefraction || cfgA != cfgAmount
+                || cfgWa != cfgWash) {
+            cfgBlur = cfgB;
+            cfgRefraction = cfgR;
+            cfgAmount = cfgA;
+            cfgWash = cfgWa;
+            tuneBlur = cfgB;
+            tuneWash = cfgWa;
+            applyWashColor();
+            chain = null;
+        }
+
+        if (chain == null || chainW != capW || chainH != capH) {
             float blur = tuneBlur * density;
-            ColorMatrix cm = new ColorMatrix();
-            cm.setSaturation(SATURATION);
-            RenderEffect frost = RenderEffect.createBlurEffect(blur, blur,
-                    RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(cm)),
-                    Shader.TileMode.CLAMP);
+            // Real colours: no saturation boost, only the blur. A radius of 0
+            // means "no blur at all", leaving just the refraction.
+            RenderEffect frost = blur <= 0.5f ? null
+                    : RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
             if (lens != null) {
-                lens.setFloatUniform("size", w, h);
-                lens.setFloatUniform("offset", -pad, -pad);
+                float effRefraction = Math.min(Math.max(1, cfgRefraction) * density,
+                        Math.min(capW, capH) * 0.45f);
+                float offsetY = explicitCapture ? -pad : -pad - Math.round(insetTop);
+                lens.setFloatUniform("size", capW, capH);
+                lens.setFloatUniform("offset", -pad, offsetY);
                 lens.setFloatUniform("cornerRadii", topRadius, topRadius,
                         bottomRadius, bottomRadius);
-                lens.setFloatUniform("refractionHeight", REFRACTION_DP * density);
-                lens.setFloatUniform("refractionAmount", -REFRACTION_DP * density);
-                lens.setFloatUniform("depthEffect", 0f);
-                chain = RenderEffect.createChainEffect(
-                        RenderEffect.createRuntimeShaderEffect(lens, "content"), frost);
+                lens.setFloatUniform("refractionHeight", effRefraction);
+                lens.setFloatUniform("refractionAmount",
+                        -effRefraction * (Math.max(10, cfgAmount) / 100f));
+                lens.setFloatUniform("depthEffect", 0.08f);
+                RenderEffect lensEffect =
+                        RenderEffect.createRuntimeShaderEffect(lens, "content");
+                chain = frost == null ? lensEffect
+                        : RenderEffect.createChainEffect(lensEffect, frost);
             } else {
                 chain = frost;
             }
-            chainW = w;
-            chainH = h;
+            android.util.Log.i("WeChatGlass", "panel glass cfg blur=" + tuneBlur
+                    + " ref=" + cfgRefraction + " amount=" + cfgAmount
+                    + " wash=" + tuneWash);
+            chainW = capW;
+            chainH = capH;
         }
         node.setRenderEffect(raw ? null : chain);
 

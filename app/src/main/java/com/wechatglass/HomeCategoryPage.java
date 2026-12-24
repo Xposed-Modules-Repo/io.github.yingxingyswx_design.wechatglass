@@ -205,31 +205,13 @@ final class HomeCategoryPage extends FrameLayout {
     }
 
     void show(int mode) {
+        boolean modeChanged = mode != currentMode;
+        // Remember where the user is: the index refreshes every few seconds and
+        // rebuilding rows must not yank the list back to the top.
+        int keepPosition = list.getFirstVisiblePosition();
+        View keepChild = list.getChildAt(0);
+        int keepTop = keepChild == null ? 0 : keepChild.getTop() - list.getPaddingTop();
         currentMode = mode;
-        List<ConversationIndex.Entry> data;
-        switch (mode) {
-            case HomeConversationFilter.GROUP:
-                data = ConversationIndex.groups();
-                break;
-            case HomeConversationFilter.SYSTEM:
-                data = ConversationIndex.system();
-                break;
-            case HomeConversationFilter.FRIEND:
-            default:
-                data = ConversationIndex.friends();
-                break;
-        }
-        List<ConversationIndex.Entry> pinned = new ArrayList<>();
-        List<ConversationIndex.Entry> unpinned = new ArrayList<>();
-        for (ConversationIndex.Entry entry : data) {
-            if (entry.pinned) {
-                pinned.add(entry);
-            } else {
-                unpinned.add(entry);
-            }
-        }
-        // Newest first, like WeChat's own list. (The contact query comes back
-        // in pinyin order, which is why the rows looked name-sorted.)
         java.util.Comparator<ConversationIndex.Entry> byTime =
                 new java.util.Comparator<ConversationIndex.Entry>() {
                     @Override
@@ -237,30 +219,85 @@ final class HomeCategoryPage extends FrameLayout {
                         return Long.compare(b.time, a.time);
                     }
                 };
-        java.util.Collections.sort(pinned, byTime);
-        java.util.Collections.sort(unpinned, byTime);
 
         List<Row> rows = new ArrayList<>();
         rows.add(new Row("小程序", "weapp"));
         rows.add(new Row("已登入设备", "device"));
         rows.add(new Row(noteText != null && !noteText.isEmpty()
                 ? noteText : "置顶笔记", "note"));
-        if (!pinned.isEmpty()) {
-            rows.add(new Row("置顶"));
-            for (ConversationIndex.Entry entry : pinned) {
-                rows.add(new Row(entry));
+
+        if (HookConfig.unifiedList(getContext())) {
+            List<ConversationIndex.Entry> pinned = new ArrayList<>();
+            List<ConversationIndex.Entry> chats = new ArrayList<>();
+            List<ConversationIndex.Entry> groups = new ArrayList<>();
+            List<ConversationIndex.Entry> wechats = new ArrayList<>();
+            collectUnified(ConversationIndex.friends(), pinned, chats);
+            collectUnified(ConversationIndex.groups(), pinned, groups);
+            collectUnified(ConversationIndex.system(), pinned, wechats);
+            addSection(rows, "置顶", pinned, byTime);
+            addSection(rows, "聊天", chats, byTime);
+            addSection(rows, "群聊", groups, byTime);
+            addSection(rows, "微信", wechats, byTime);
+        } else {
+            List<ConversationIndex.Entry> data;
+            switch (mode) {
+                case HomeConversationFilter.GROUP:
+                    data = ConversationIndex.groups();
+                    break;
+                case HomeConversationFilter.SYSTEM:
+                    data = ConversationIndex.system();
+                    break;
+                case HomeConversationFilter.FRIEND:
+                default:
+                    data = ConversationIndex.friends();
+                    break;
             }
-        }
-        if (!unpinned.isEmpty()) {
-            rows.add(new Row("未置顶"));
-            for (ConversationIndex.Entry entry : unpinned) {
-                rows.add(new Row(entry));
+            List<ConversationIndex.Entry> pinned = new ArrayList<>();
+            List<ConversationIndex.Entry> unpinned = new ArrayList<>();
+            for (ConversationIndex.Entry entry : data) {
+                if (entry.pinned) {
+                    pinned.add(entry);
+                } else {
+                    unpinned.add(entry);
+                }
             }
+            addSection(rows, "置顶", pinned, byTime);
+            addSection(rows, "未置顶", unpinned, byTime);
         }
         adapter.setData(rows);
-        list.setSelection(0);
+        if (modeChanged) {
+            list.setSelection(0);
+        } else if (!rows.isEmpty()) {
+            int position = Math.min(keepPosition, rows.size() - 1);
+            list.setSelectionFromTop(position, keepTop);
+        }
         if (getParent() instanceof ViewGroup) {
             bringToFront();
+        }
+    }
+
+    private static void collectUnified(List<ConversationIndex.Entry> source,
+                                       List<ConversationIndex.Entry> pinned,
+                                       List<ConversationIndex.Entry> target) {
+        for (ConversationIndex.Entry entry : source) {
+            if (entry.pinned) {
+                pinned.add(entry);
+            } else if (entry.hasConversation) {
+                target.add(entry);
+            }
+        }
+    }
+
+    private static void addSection(List<Row> rows, String title,
+                                   List<ConversationIndex.Entry> items,
+                                   java.util.Comparator<ConversationIndex.Entry> comparator) {
+        if (items.isEmpty()) {
+            return;
+        }
+        java.util.Collections.sort(items, comparator);
+        rows.add(new Row(title));
+        for (ConversationIndex.Entry entry : items) {
+            rows.add(new Row(entry));
         }
     }
 
@@ -294,6 +331,17 @@ final class HomeCategoryPage extends FrameLayout {
         @Override
         public long getItemId(int position) {
             return position;
+        }
+
+        @Override
+        public boolean areAllItemsEnabled() {
+            return false;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            Row row = rowAt(position);
+            return row != null && (row.action != null || row.entry != null);
         }
 
         @Override

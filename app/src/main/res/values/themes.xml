@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.WeChatNewUI" parent="Theme.Material3Expressive.DayNight.NoActionBar" />
+</resources>

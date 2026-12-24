@@ -152,7 +152,7 @@ public final class M3ColorScheme {
     }
 
     public static boolean monetEnabled(Context context) {
-        return colorPrefs(context).getBoolean("color_monet", true);
+        return colorPrefs(context).getBoolean("color_monet", false);
     }
 
     public static int seedColor(Context context) {

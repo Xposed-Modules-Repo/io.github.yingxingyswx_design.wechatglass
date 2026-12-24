@@ -14,7 +14,7 @@
 - 本地产物：
   - `out/wechat-glass-1.4.0.apk`
   - `out/wechat-glass-1.4.0-source.zip`
-- 项目许可证：**Apache-2.0**，见 `LICENSE`
+- 项目许可证：**GPL-3.0**（2026-12-24 起；原 Apache-2.0），见 `LICENSE`
 - GitHub 所属人：`liHeng-kairu`
 - 仓库名保持不变：
   - 个人源码：`liHeng-kairu/WeChat-NewUI-paw`
@@ -172,7 +172,7 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
   - Kyant / Android Liquid Glass
 - 关于页头像、页尾致谢、GitHub 用户名链接更新。
 - Material Components 1.14.0 + Theme.Material3Expressive，Material 模式开关/按钮/滑块接入实际组件。
-- 项目统一 Apache-2.0，三个仓库都加入 `LICENSE` 并更新 README。
+- 项目统一 Apache-2.0，三个仓库都加入 `LICENSE` 并更新 README（已于 2026-12-24 改为 GPL-3.0）。
 - 原生 8.0.81 统一会话列表支持，选择器可见性/宽度修复，状态栏与冷启动高度修复。
 - 更新检查改为：
   - 冷启动一次
@@ -334,8 +334,9 @@ ChattingUI（或 LauncherUI 内嵌聊天）
 
 ## 9. 组件许可
 
-本项目自身使用 Apache-2.0。第三方组件及许可：
+本项目自身使用 GPL-3.0。第三方组件及许可：
 
+- WeKit（GPL-3.0）：<https://github.com/Ujhhgtg/WeKit>
 - Miuix（Apache-2.0）：<https://github.com/compose-miuix-ui/miuix?utm_source>
 - Material Components（Apache-2.0）：<https://github.com/material-components/material-components-android?utm_source>
 - WeChat-LiquidGlass（MIT）：<https://github.com/liuran001/WeChat-LiquidGlass>

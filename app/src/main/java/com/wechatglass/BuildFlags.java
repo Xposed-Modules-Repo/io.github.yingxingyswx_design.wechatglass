@@ -26,8 +26,8 @@ final class BuildFlags {
         return name != null && name.toLowerCase(Locale.ROOT).contains("release");
     }
 
-    /** Development probes are only allowed outside release builds. */
+    /** Development probes are off in every build now that the module ships. */
     static boolean devProbesAllowed() {
-        return !isReleaseBuild();
+        return false;
     }
 }

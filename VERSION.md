@@ -1,43 +1,191 @@
-# 微信NewUI v1.3.4
+# 微信NewUI v1.4.2
 
-- versionCode：`12`
-- versionName：`1.3.4.release`（开发版为 `1.3.5.dev`）
-- Release tag：`12-1.3.4.release`
-- APK：`wechat-glass-1.3.4.apk`
-- 源码：`wechat-glass-1.3.4-source.zip`
+- versionCode：`142`
+- versionName：`1.4.2.release`
+- Release tag：`v1.4.2`
+- 更新属性：**可跳过更新**
+- APK：`wechat-glass-1.4.2.apk`
+- 源码：`wechat-glass-1.4.2-source.zip`
 - 作用域：仅 `com.tencent.mm`（微信）
 
-## 1.3.4 变更
+## 1.4.2 变更
 
-- **模块更名**：`微信悬浮玻璃栏 / WeChat NewUI` → **微信NewUI**（应用标签与模块描述同步）。
-- **README 重写**：删掉「必须手动锁定壁纸」的旧说明（聊天页玻璃现在自动跟随微信聊天背景），
-  改为 M3E 三页 + 液态玻璃的功能总览。
-- 版本号体系：Gradle 与 `ModuleVersion.java` 双处校验，构建成功后自动备份到 git。
+- 项目开源协议由 Apache-2.0 改为 GPL-3.0。
+- 关于页组件贡献者新增 WeKit（`https://github.com/Ujhhgtg/WeKit`），组件贡献者头像统一圆形裁剪。
+- 保持旧版 1.3.14 / 1.4.0 / 1.4.1 Release 不删除。
 
-## 1.3.3 内容（累计）
+# 微信NewUI v1.4.1
 
-### 新增
+- versionCode：`141`
+- versionName：`1.4.1.release`
+- Release tag：`v1.4.1`
+- APK：`wechat-glass-1.4.1.apk`
+- 源码：`wechat-glass-1.4.1-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
 
-- 聊天页玻璃自动跟随微信壁纸：读取微信渲染的 `ChattingImageBGView` 位图，
-  纯色背景取聊天容器颜色；零请求、零文件读取。
-- GUI：壁纸按钮改为「已停用」；顶部显示版本号；余额卡片开关受 Material Design 门控。
+## 1.4.1 变更
+
+- 修复强制更新弹窗内容过长时底部按钮不可见、无法滚动的问题。
+- 开启 Miuix 设计后，强制更新、警告、彩蛋弹窗全部使用 Miuix 风格。
+- 关于页更新卡片新增「检查更新」按钮，结果用 Android Toast 提示。
+- 「下载最新包」改为用系统 Intent 交给默认浏览器下载 APK。
+- 保持旧版 1.3.14 / 1.4.0 Release 不删除。
+
+# 微信NewUI v1.4.0
+
+- versionCode：`140`
+- versionName：`1.4.0.release`
+- Release tag：`v1.4.0`
+- APK：`wechat-glass-1.4.0.apk`
+- 源码：`wechat-glass-1.4.0-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+
+## 1.4.0 变更
+
+- App 接入 Miuix 0.9.5-rc06：关于页、液态玻璃设置页改为 Miuix Compose。
+- 关于页组件致谢与链接更新：miuix、material-components、WeChat-LiquidGlass、blur-engine、Android Liquid Glass。
+- Material 模式接入 Material Components 1.14.0，使用 Material 3 Expressive 主题、动画开关/滑块/按钮。
+- 新增「统一分组会话列表」原生支持，移到「其他」页并提示需要重启微信。
+- 修复原生选择器显示时机、宽度、状态栏颜色、冷启动高度、消息气泡分组与约束等问题。
+- 组件贡献者头像与致谢、GitHub 所属名等同步更新。
+
+# 微信NewUI v1.3.14
+
+- versionCode：`22`
+- versionName：`1.3.14.release`
+- Release tag：`22-1.3.14.release`
+- APK：`wechat-glass-1.3.14.apk`
+- 源码：`wechat-glass-1.3.14-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+
+## 1.3.14 变更
+
+- App 界面翻新为 Miuix 设计并作为默认风格，关于页可切换回 Material 3 Expressive。
+- 新增悬浮液态玻璃导航栏，包含设置 / 关于两个页面、选中指示动画和页面切换动画。
+- 新增关于页：应用信息、外观切换，以及主要维护者、开发贡献者、组件贡献者名单；贡献者头像为圆形，相关条目可点击跳转 GitHub。
+- 设置页按分组拆分为独立卡片，放大卡片留白；红字提示移至关于页。
+- 玻璃参数滑块、开关和导航图标跟随风格配色，导航选中图标改为黑色 / 深色。
+- 更换 App 图标为白色猫头黑底，并支持 Android 13+ 主题图标（Monochrome）。
+- 统一 Project README 中的 Material 3 Expressive 命名。
+
+# 微信NewUI v1.3.13
+
+- versionCode：`21`
+- versionName：`1.3.13.release`
+- Release tag：`21-1.3.13.release`
+- APK：`wechat-glass-1.3.13.apk`
+- 源码：`wechat-glass-1.3.13-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+
+## 1.3.13 变更
+
+- 底栏服务入口改为 Material 钱包图标，点击直接打开微信「服务」页；顶部右上角原生加号保持不变。
+- 打开服务页前记录来源 tab，返回后恢复原 tab，不再强制停留在「我」页。
+- 「我」页个人资料卡和余额卡增加左右 16dp 边距。
+- MD 通讯录页使用真实状态栏 inset，列表内容位于标题下方。
+- 修复 8.0.81 置顶笔记入口：TaskBar 行改为按需扫描，点击时先触发原生下拉再打开置顶笔记。
+
+# 微信NewUI v1.3.12
+
+- versionCode：`20`
+- versionName：`1.3.12.release`
+- Release tag：`20-1.3.12.release`
+- APK：`wechat-glass-1.3.12.apk`
+- 源码：`wechat-glass-1.3.12-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+
+## 1.3.12 变更
+
+- 增加了渐进模糊和导航栏加号。
+
+# 微信NewUI v1.3.11
+
+- versionCode：`19`
+- versionName：`1.3.11.release`
+- Release tag：`19-1.3.11.release`
+- APK：`wechat-glass-1.3.11.apk`
+- 源码：`wechat-glass-1.3.11-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+
+## 1.3.11 变更
 
 ### 修复
 
-- 余额不刷新：钱包页文案跟随 App 语言（英文 `Balance ¥0.40`），
-  改为「带货币符号的金额即足够」，并把金额正则收紧到「必须带 ¥」或「两位小数」，
-  未读角标不会再被写进缓存。
-- 通讯录/发现概率性冒出原生 ActionBar：每帧重新解析 `ActionBarContainer` 并强制隐藏。
-- 发现页条目不全：条目数量变化即重建。
-- 消息时间标签移到气泡下方，不再遮挡群成员昵称。
-- 群聊昵称被套气泡：气泡容器若包含昵称，改为只包内容视图。
-- 移除"取相册最新图片当壁纸"的错误兜底。
+- **莫奈取色默认值不一致**：GUI 中「莫奈取色」默认关闭，但底层 `M3ColorScheme`
+  的默认值仍是开启，导致关闭状态下仍使用系统动态色。现在底层默认也改为关闭，
+  未设置时回落到微信绿主题色 `#07C160`。
+- **消息气泡玻璃染色色板位置与开关**：色板行移到「液态玻璃消息气泡玻璃染色」
+  正下方；染色关闭时色板变灰并禁止点击。
+- **弹窗改为 M3E**：余额警告、检查更新等弹窗不再使用系统 `AlertDialog`，
+  改为按 Material 3 Expressive 规范手绘的 28dp 圆角、`surfaceContainerHigh`
+  容器、6dp elevation、`headlineSmall`/`bodyMedium`/`labelLarge` 文本样式弹窗。
 
-### 清理
+# 微信NewUI v1.3.10
 
-- 移除开发期探测 hook（`WallpaperProbe`），release 包不含探测代码。
+- versionCode：`18`
+- versionName：`1.3.10.release`
+- Release tag：`18-1.3.10.release`
+- APK：`wechat-glass-1.3.10.apk`
+- 源码：`wechat-glass-1.3.10-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
 
-## 已知问题
+## 1.3.10 变更
 
-- 从「服务」等原生页面返回后，首页可能掉回微信原生列表。
-- 群聊仍有少量成员昵称被套气泡。
+### 修复
+
+- **微信 Tinker 热修复导致全部 Hook 失效**：微信应用热修复后会用新的
+  `DelegateLastClassLoader` 替换 `LoadedApk.mClassLoader`，之前装在旧
+  classloader 上的 `LauncherUI` / `ChattingUI` 等 Hook 全部命中失败。现在模块
+  启动后会监听 `LoadedApk.getClassLoader()`，发现 classloader 被替换后用新
+  classloader 重新安装全部 Hook。
+- 不新增任何 Hook 点，只重复安装现有 Hook；旧版 8.0.79 / 8.0.81 兼容逻辑不变。
+
+# 微信NewUI v1.3.9
+
+- versionCode：`17`
+- versionName：`1.3.9.release`
+- Release tag：`17-1.3.9.release`
+- APK：`wechat-glass-1.3.9.apk`
+- 源码：`wechat-glass-1.3.9-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+
+## 1.3.9 变更
+
+### 微信 8.0.81 适配
+
+- **资源 id 整体偏移**：聊天页 ActionBar、标题、菜单、ChatFooter、输入框等 id 改为
+  运行时按资源名解析（`Ui.wechatId`），同时保留 8.0.79 的旧数值回退。
+- **存储入口变化**：`ConversationIndex` 先按对象结构验证 `o61.i9` 的新存储入口
+  （`.r()` / `.s()` / 数据库字段），失败才回退 8.0.79 的 `l51.i9`；数据库原始查询
+  自动选择新 `C(String, String[])` 或旧 `A(String, Object[])`。
+- **首页会话列表改为 RecyclerView**：识别 `ConversationRecyclerView`，自建 M3 首页、
+  顶栏背景和分组入口都可在新列表上挂载；旧 `ConversationListView` 路径保持。
+- **顶栏搜索/更多入口**：不再依赖会重新洗牌的右侧按钮组 id，改为在 Toolbar 里按
+  结构寻找两个可点击图片按钮；图标在首次布局后再复制，避免出现空胶囊。
+- **聊天页右上角“更多”**：按 44dp 圆形胶囊并居中到原生按钮，修复按钮过长。
+- **Blur 控制器包名变化**：`ll5.*`（8.0.79）/ `bp5.*`（8.0.81）按完整类结构探测，
+  探测失败不会误用同名无关类。
+- **EdgeToEdgeWrapperLayout**：改用公开的 `getStatusBarStrategy` /
+  `setStatusBarStrategy(ALWAYS_HIDE)`，兼容旧版字段回退。
+- **聊天输入框**：输入框高度改由 `EditText` 的 `minHeight/padding` 驱动，不再强制
+  改内层容器高度；多行时保持胶囊圆角半径，玻璃覆盖层随输入栏尺寸同步更新。
+
+### 1.3.8 修复
+
+- 输入框玻璃采集源改为 `ChattingContent`（壁纸 + 消息列表）。
+- 壁纸缓存按位图对象/纯色变化节流刷新。
+
+### 1.3.7 修复
+
+- 聊天页手势条透明、输入栏按导航 inset 上抬。
+- 修复聊天页反复横跳、AOSP 顶栏压进状态栏、顶栏玻璃比图标低一个 bar 高度。
+- GUI 新增“去掉消息气泡描边”。
+
+### 已知问题
+
+- 首次进入聊天时输入框内层染色与多行圆角仍在打磨。
+- WeChat 8.0.81 首页原生列表的 RecyclerView 适配器过滤（非 M3 自建页模式）尚未重写。
+
+## 1.3.6 及更早
+
+见 git 历史与各版本 Release note。

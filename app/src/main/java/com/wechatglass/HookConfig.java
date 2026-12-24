@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * receives a broadcast from the module's settings UI. Cross-app file access is
  * blocked on modern Android, so the broadcast is the transport.
  */
-final class HookConfig {
+public final class HookConfig {
 
     static final String ACTION = "com.wechatglass.CONFIG";
     static final String ACTION_QUERY = "com.wechatglass.QUERY";
@@ -29,6 +29,40 @@ final class HookConfig {
     /** Sender avatars are clipped to circles (only meaningful under Material Design). */
     static final String KEY_ROUND_AVATAR = "round_avatar";
     static final String KEY_BALANCE_CARD = "balance_card";
+    /** Draw the little tail on message bubbles; off = plain rounded rectangle. */
+    static final String KEY_BUBBLE_TAIL = "bubble_tail";
+    /** Force chat message text to white; off keeps WeChat's native black. */
+    static final String KEY_CHAT_TEXT_WHITE = "chat_text_white";
+    /** Replace the red packet card icon with the themed glyph; off = native. */
+    static final String KEY_RED_PACKET_ICON = "red_packet_icon";
+    /** Experimental: liquid glass message bubbles (default off). */
+    static final String KEY_BUBBLE_GLASS = "bubble_glass";
+    /** Experimental: theme-coloured tint on glass bubbles (default off). */
+    static final String KEY_BUBBLE_GLASS_TINT = "bubble_glass_tint";
+    /** Skip the 1dp rim on glass message bubbles (default off = keep rim). */
+    static final String KEY_BUBBLE_NO_RIM = "bubble_no_rim";
+    /** Colour used by the glass-bubble tint; default WeChat green. */
+    static final String KEY_BUBBLE_GLASS_TINT_COLOR = "bubble_glass_tint_color";
+    /** Sticker/emoji rounded corners (off = plain square). */
+    static final String KEY_STICKER_ROUND = "sticker_round";
+    /** Master switch for our message-bubble styling; off = native bubbles. */
+    static final String KEY_BUBBLE_STYLE = "bubble_style";
+    /** Bubble fill colour, chosen from the same palette as the glass tint. */
+    static final String KEY_BUBBLE_COLOR = "bubble_color";
+    static final int DEFAULT_BUBBLE_COLOR = 0xFF07C160;
+    static final int DEFAULT_GLASS_TINT_COLOR = 0xFF07C160;
+    /** Glass tuning, pushed from the GUI. Values are plain ints. */
+    static final String KEY_GLASS_BLUR = "glass_blur_dp";
+    static final String KEY_GLASS_REFRACTION = "glass_refraction_dp";
+    static final String KEY_GLASS_AMOUNT = "glass_amount_pct";
+    static final String KEY_GLASS_WASH = "glass_wash_alpha";
+    static final String KEY_GLASS_SATURATION = "glass_saturation_pct";
+    static final int DEFAULT_GLASS_BLUR = 12;
+    static final int DEFAULT_GLASS_REFRACTION = 38;
+    static final int DEFAULT_GLASS_AMOUNT = 140;
+    static final int DEFAULT_GLASS_WASH = 51;
+    static final int DEFAULT_GLASS_SATURATION = 150;
+    static final String KEY_UNIFIED_LIST = "unified_list";
     static final int DEFAULT_SEED = 0xFF07C160;
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
@@ -61,13 +95,30 @@ final class HookConfig {
                         reply.putExtra(KEY_NATIVE_LIST, ctx.getSharedPreferences(PREFS, 0)
                                 .getBoolean(KEY_NATIVE_LIST, true));
                         reply.putExtra(KEY_COLOR_MONET, ctx.getSharedPreferences(PREFS, 0)
-                                .getBoolean(KEY_COLOR_MONET, true));
+                                .getBoolean(KEY_COLOR_MONET, false));
                         reply.putExtra(KEY_COLOR_SEED, ctx.getSharedPreferences(PREFS, 0)
                                 .getInt(KEY_COLOR_SEED, DEFAULT_SEED));
                         reply.putExtra(KEY_MESSAGE_TIME, messageTimeEnabled(ctx));
                         reply.putExtra(KEY_MEDIA_BUBBLE, mediaBubbleEnabled(ctx));
                         reply.putExtra(KEY_ROUND_AVATAR, roundAvatarEnabled(ctx));
                         reply.putExtra(KEY_BALANCE_CARD, balanceCardEnabled(ctx));
+                        reply.putExtra(KEY_BUBBLE_TAIL, bubbleTail(ctx));
+                        reply.putExtra(KEY_CHAT_TEXT_WHITE, chatTextWhite(ctx));
+                        reply.putExtra(KEY_RED_PACKET_ICON, redPacketIcon(ctx));
+                        reply.putExtra(KEY_BUBBLE_GLASS, bubbleGlass(ctx));
+                        reply.putExtra(KEY_BUBBLE_GLASS_TINT, bubbleGlassTint(ctx));
+                        reply.putExtra(KEY_BUBBLE_NO_RIM, bubbleNoRim(ctx));
+                        reply.putExtra(KEY_BUBBLE_GLASS_TINT_COLOR,
+                                bubbleGlassTintColor(ctx));
+                        reply.putExtra(KEY_STICKER_ROUND, stickerRound(ctx));
+                        reply.putExtra(KEY_BUBBLE_STYLE, bubbleStyle(ctx));
+                        reply.putExtra(KEY_BUBBLE_COLOR, bubbleColor(ctx));
+                        reply.putExtra(KEY_GLASS_BLUR, glassBlur(ctx));
+                        reply.putExtra(KEY_GLASS_REFRACTION, glassRefraction(ctx));
+                        reply.putExtra(KEY_GLASS_AMOUNT, glassAmount(ctx));
+                        reply.putExtra(KEY_GLASS_WASH, glassWash(ctx));
+                        reply.putExtra(KEY_GLASS_SATURATION, glassSaturation(ctx));
+                        reply.putExtra(KEY_UNIFIED_LIST, unifiedList(ctx));
                         ctx.sendBroadcast(reply);
                         android.util.Log.i("WeChatGlassCfg", "STATE sent");
                         return;
@@ -77,12 +128,34 @@ final class HookConfig {
                     }
                     boolean glass = intent.getBooleanExtra(KEY_GLASS, true);
                     boolean nativeList = intent.getBooleanExtra(KEY_NATIVE_LIST, false);
-                    boolean monet = intent.getBooleanExtra(KEY_COLOR_MONET, true);
+                    boolean monet = intent.getBooleanExtra(KEY_COLOR_MONET, false);
                     int seed = intent.getIntExtra(KEY_COLOR_SEED, DEFAULT_SEED);
                     boolean messageTime = intent.getBooleanExtra(KEY_MESSAGE_TIME, false);
                     boolean mediaBubble = intent.getBooleanExtra(KEY_MEDIA_BUBBLE, false);
                     boolean roundAvatar = intent.getBooleanExtra(KEY_ROUND_AVATAR, false);
                     boolean balanceCard = intent.getBooleanExtra(KEY_BALANCE_CARD, false);
+                    boolean bubbleTail = intent.getBooleanExtra(KEY_BUBBLE_TAIL, false);
+                    boolean chatTextWhite = intent.getBooleanExtra(KEY_CHAT_TEXT_WHITE, false);
+                    boolean redPacketIcon = intent.getBooleanExtra(KEY_RED_PACKET_ICON, false);
+                    boolean bubbleGlass = intent.getBooleanExtra(KEY_BUBBLE_GLASS, false);
+                    boolean bubbleGlassTint = intent.getBooleanExtra(
+                            KEY_BUBBLE_GLASS_TINT, true);
+                    boolean bubbleNoRim = intent.getBooleanExtra(
+                            KEY_BUBBLE_NO_RIM, false);
+                    int bubbleGlassTintColor = intent.getIntExtra(
+                            KEY_BUBBLE_GLASS_TINT_COLOR, DEFAULT_GLASS_TINT_COLOR);
+                    boolean stickerRound = intent.getBooleanExtra(KEY_STICKER_ROUND, false);
+                    boolean bubbleStyle = intent.getBooleanExtra(KEY_BUBBLE_STYLE, false);
+                    int bubbleColor = intent.getIntExtra(KEY_BUBBLE_COLOR,
+                            DEFAULT_BUBBLE_COLOR);
+                    int glassBlur = intent.getIntExtra(KEY_GLASS_BLUR, DEFAULT_GLASS_BLUR);
+                    int glassRefraction = intent.getIntExtra(KEY_GLASS_REFRACTION,
+                            DEFAULT_GLASS_REFRACTION);
+                    int glassAmount = intent.getIntExtra(KEY_GLASS_AMOUNT, DEFAULT_GLASS_AMOUNT);
+                    int glassWash = intent.getIntExtra(KEY_GLASS_WASH, DEFAULT_GLASS_WASH);
+                    int glassSaturation = intent.getIntExtra(KEY_GLASS_SATURATION,
+                            DEFAULT_GLASS_SATURATION);
+                    boolean unifiedList = intent.getBooleanExtra(KEY_UNIFIED_LIST, false);
                     ctx.getSharedPreferences(PREFS, 0).edit()
                             .putBoolean(KEY_GLASS, glass)
                             .putBoolean(KEY_NATIVE_LIST, nativeList)
@@ -92,11 +165,29 @@ final class HookConfig {
                             .putBoolean(KEY_MEDIA_BUBBLE, mediaBubble)
                             .putBoolean(KEY_ROUND_AVATAR, roundAvatar)
                             .putBoolean(KEY_BALANCE_CARD, balanceCard)
+                            .putBoolean(KEY_BUBBLE_TAIL, bubbleTail)
+                            .putBoolean(KEY_CHAT_TEXT_WHITE, chatTextWhite)
+                            .putBoolean(KEY_RED_PACKET_ICON, redPacketIcon)
+                            .putBoolean(KEY_BUBBLE_GLASS, bubbleGlass)
+                            .putBoolean(KEY_BUBBLE_GLASS_TINT, bubbleGlassTint)
+                            .putBoolean(KEY_BUBBLE_NO_RIM, bubbleNoRim)
+                            .putInt(KEY_BUBBLE_GLASS_TINT_COLOR, bubbleGlassTintColor)
+                            .putBoolean(KEY_STICKER_ROUND, stickerRound)
+                            .putBoolean(KEY_BUBBLE_STYLE, bubbleStyle)
+                            .putInt(KEY_BUBBLE_COLOR, bubbleColor)
+                            .putInt(KEY_GLASS_BLUR, glassBlur)
+                            .putInt(KEY_GLASS_REFRACTION, glassRefraction)
+                            .putInt(KEY_GLASS_AMOUNT, glassAmount)
+                            .putInt(KEY_GLASS_WASH, glassWash)
+                            .putInt(KEY_GLASS_SATURATION, glassSaturation)
+                            .putBoolean(KEY_UNIFIED_LIST, unifiedList)
                             .apply();
                     com.wechatglass.m3.M3Theme.refresh();
                     android.util.Log.i("WeChatGlass", "config broadcast glass=" + glass
                             + " nativeList=" + nativeList + " monet=" + monet
-                            + " seed=#" + Integer.toHexString(seed));
+                            + " seed=#" + Integer.toHexString(seed)
+                            + " glassCfg=" + glassBlur + "/" + glassRefraction + "/"
+                            + glassAmount + "/" + glassWash + "/" + glassSaturation);
                     Runnable listener = onChange;
                     if (listener != null) {
                         listener.run();
@@ -117,13 +208,9 @@ final class HookConfig {
     }
 
     static boolean glassEnabled(Context context) {
-        if (context == null) {
-            return false;
-        }
-        boolean enabled = context.getSharedPreferences(PREFS, 0)
-                .getBoolean(KEY_GLASS, true);
-        android.util.Log.i("WeChatGlass", "config glass=" + enabled);
-        return enabled;
+        // Liquid glass is no longer optional. Keep the old pref for compatibility,
+        // but never let a previously disabled install fall back to a flat colour.
+        return true;
     }
 
     static boolean messageTimeEnabled(Context context) {
@@ -164,6 +251,105 @@ final class HookConfig {
 
     static boolean roundAvatarEnabled(Context context) {
         return boolWithModuleFallback(context, KEY_ROUND_AVATAR, false);
+    }
+
+    static boolean unifiedList(Context context) {
+        return boolWithModuleFallback(context, KEY_UNIFIED_LIST, false);
+    }
+
+    /** Message bubble tail: off by default (plain rounded rectangle). */
+    static boolean bubbleTail(Context context) {
+        return boolWithModuleFallback(context, KEY_BUBBLE_TAIL, false);
+    }
+
+    /** Force chat message text white; default off (WeChat's native colour). */
+    static boolean chatTextWhite(Context context) {
+        return boolWithModuleFallback(context, KEY_CHAT_TEXT_WHITE, false);
+    }
+
+    /** Use the Material themed icon on red packet cards; default native. */
+    static boolean redPacketIcon(Context context) {
+        return boolWithModuleFallback(context, KEY_RED_PACKET_ICON, false);
+    }
+
+    /** Liquid glass message bubbles; experimental, off by default. */
+    static boolean bubbleGlass(Context context) {
+        return boolWithModuleFallback(context, KEY_BUBBLE_GLASS, false);
+    }
+
+    /** Theme-coloured tint on glass bubbles; on by default for readability. */
+    static boolean bubbleGlassTint(Context context) {
+        return boolWithModuleFallback(context, KEY_BUBBLE_GLASS_TINT, true);
+    }
+
+    /** Hide the 1dp rim around glass message bubbles; off keeps the rim. */
+    static boolean bubbleNoRim(Context context) {
+        return boolWithModuleFallback(context, KEY_BUBBLE_NO_RIM, false);
+    }
+
+    /** Tint colour for glass bubbles; default WeChat green. */
+    static int bubbleGlassTintColor(Context context) {
+        return intWithModuleFallback(context, KEY_BUBBLE_GLASS_TINT_COLOR,
+                DEFAULT_GLASS_TINT_COLOR);
+    }
+
+    /** Rounded corners on stickers; off means plain square images. */
+    static boolean stickerRound(Context context) {
+        return boolWithModuleFallback(context, KEY_STICKER_ROUND, false);
+    }
+
+    /** Message-bubble styling master switch; off = WeChat's native bubbles. */
+    static boolean bubbleStyle(Context context) {
+        return boolWithModuleFallback(context, KEY_BUBBLE_STYLE, false);
+    }
+
+    /** Chosen message-bubble fill colour. */
+    static int bubbleColor(Context context) {
+        return intWithModuleFallback(context, KEY_BUBBLE_COLOR,
+                DEFAULT_BUBBLE_COLOR);
+    }
+
+    public static int glassBlur(Context context) {
+        return intWithModuleFallback(context, KEY_GLASS_BLUR, DEFAULT_GLASS_BLUR);
+    }
+
+    public static int glassRefraction(Context context) {
+        return intWithModuleFallback(context, KEY_GLASS_REFRACTION, DEFAULT_GLASS_REFRACTION);
+    }
+
+    public static int glassAmount(Context context) {
+        return intWithModuleFallback(context, KEY_GLASS_AMOUNT, DEFAULT_GLASS_AMOUNT);
+    }
+
+    public static int glassWash(Context context) {
+        return intWithModuleFallback(context, KEY_GLASS_WASH, DEFAULT_GLASS_WASH);
+    }
+
+    public static int glassSaturation(Context context) {
+        return intWithModuleFallback(context, KEY_GLASS_SATURATION, DEFAULT_GLASS_SATURATION);
+    }
+
+    /** Int counterpart of boolWithModuleFallback (hook prefs first, then app). */
+    private static int intWithModuleFallback(Context context, String key, int fallback) {
+        if (context == null) {
+            return fallback;
+        }
+        android.content.SharedPreferences hook =
+                context.getSharedPreferences(PREFS, 0);
+        if (hook.contains(key)) {
+            return hook.getInt(key, fallback);
+        }
+        try {
+            de.robv.android.xposed.XSharedPreferences module =
+                    new de.robv.android.xposed.XSharedPreferences(
+                            "io.github.yingxingyswx_design.wechatglass", "settings");
+            module.reload();
+            if (module.contains(key)) {
+                return module.getInt(key, fallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
     }
 
     /**

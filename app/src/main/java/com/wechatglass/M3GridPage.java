@@ -249,7 +249,7 @@ class M3GridPage extends M3PageBase {
     /** Wraps a full-width row with vertical breathing room between cards. */
     private View spaced(View content, int topDp, int bottomDp) {
         android.widget.FrameLayout wrap = new android.widget.FrameLayout(getContext());
-        wrap.setPadding(0, M3Theme.dp(getContext(), topDp), 0,
+        wrap.setPadding(pad, M3Theme.dp(getContext(), topDp), pad,
                 M3Theme.dp(getContext(), bottomDp));
         wrap.addView(content, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -268,7 +268,10 @@ class M3GridPage extends M3PageBase {
         view.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                clickNative(target.position);
+                boolean opened = clickNative(target.position);
+                if (opened && mode == ME && isServiceTitle(target.title)) {
+                    HomeGlassHook.onServiceOpening(3);
+                }
             }
         });
         return view;
@@ -669,6 +672,18 @@ class M3GridPage extends M3PageBase {
             }
         }
         return null;
+    }
+
+    static String titleOf(Object item) {
+        return asString(readField(item, "h"));
+    }
+
+    static boolean isServiceTitle(String title) {
+        String lower = title == null ? "" : title.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("服务")
+                || lower.contains("服務")
+                || lower.contains("service")
+                || lower.contains("サービス");
     }
 
     private static Object readField(Object target, String name) {

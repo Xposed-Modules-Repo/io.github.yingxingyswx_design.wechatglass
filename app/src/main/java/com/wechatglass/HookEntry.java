@@ -30,27 +30,118 @@ public class HookEntry implements IXposedHookLoadPackage {
             return;
         }
         try {
-            hookExactBarVisibility(lpparam);
-            // 余额采样属于正式功能：按 GUI 开关生效，release 包同样可用。
-            com.wechatglass.WalletBalanceCache.install(lpparam.classLoader);
-            hookChatLifecycle(lpparam);
-            hookHomeLifecycle(lpparam);
-            hookResume(CHATTING_UI, lpparam, true);
-            hookResume(LAUNCHER_UI, lpparam, false);
-            hookHomeAdapterSetter(lpparam.classLoader);
-            hookHomeBottomTab(lpparam.classLoader);
-            if (WECHAT.equals(lpparam.processName)) {
-                com.wechatglass.liquidtab.LiquidTabHook.install(lpparam.classLoader);
-            }
+            installAllHooks(lpparam.classLoader, lpparam.processName);
             XposedBridge.log(TAG + " hooks installed for " + WECHAT);
+            // WeChat's Tinker hotfix replaces LoadedApk.mClassLoader shortly
+            // after process start. Hooks registered on the pre-patch classloader
+            // stop firing (all UI hooks miss). Watch for the replacement and
+            // install the same hooks on the new classloader.
+            watchTinkerClassLoader(lpparam.classLoader);
         } catch (Throwable throwable) {
             XposedBridge.log(TAG + " hook install failed: " + throwable);
         }
     }
 
-    private static void hookChatLifecycle(final XC_LoadPackage.LoadPackageParam lpparam) {
-        hookPanelBgMethods(lpparam.classLoader);
-        XposedHelpers.findAndHookMethod(CHATTING_UI, lpparam.classLoader, "onCreate",
+    private static void installAllHooks(ClassLoader cl, String processName) {
+        hookExactBarVisibility(cl);
+        // 浣欓閲囨牱灞炰簬姝ｅ紡鍔熻兘锛氭寜 GUI 寮€鍏崇敓鏁堬紝release 鍖呭悓鏍峰彲鐢ㄣ€?
+        com.wechatglass.WalletBalanceCache.install(cl);
+        hookChatLifecycle(cl);
+        hookHomeLifecycle(cl);
+        hookResume(CHATTING_UI, cl, true);
+        hookResume(LAUNCHER_UI, cl, false);
+        hookHomeAdapterSetter(cl);
+        hookNativeHomeFilter(cl);
+        hookHomeBottomTab(cl);
+        if (WECHAT.equals(processName)) {
+            com.wechatglass.liquidtab.LiquidTabHook.install(cl);
+        }
+    }
+
+    private static void watchTinkerClassLoader(final ClassLoader initial) {
+        Thread watcher = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                ClassLoader installedFor = initial;
+                long deadline = android.os.SystemClock.uptimeMillis() + 60000L;
+                while (android.os.SystemClock.uptimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(200L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    ClassLoader active = activeAppClassLoader();
+                    if (active == null || active == installedFor) {
+                        continue;
+                    }
+                    try {
+                        Class<?> probe = Class.forName(LAUNCHER_UI, false, active);
+                        if (probe != null) {
+                            installAllHooks(active, currentProcessName());
+                            installedFor = active;
+                            XposedBridge.log("WeChatGlass hooks reinstalled on Tinker classloader "
+                                    + active.getClass().getName());
+                        }
+                    } catch (Throwable throwable) {
+                        XposedBridge.log("WeChatGlass Tinker rehook failed: " + throwable);
+                    }
+                }
+            }
+        }, "wxglass-tinker-watch");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
+
+    private static String currentProcessName() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object name = at.getMethod("currentProcessName").invoke(null);
+            return name instanceof String ? (String) name : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** Reads LoadedApk.getClassLoader() so Tinker's new loader is picked up. */
+    private static ClassLoader activeAppClassLoader() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) {
+                return null;
+            }
+            try {
+                java.lang.reflect.Field boundField = at.getDeclaredField("mBoundApplication");
+                boundField.setAccessible(true);
+                Object bound = boundField.get(thread);
+                if (bound != null) {
+                    java.lang.reflect.Field infoField = bound.getClass().getDeclaredField("info");
+                    infoField.setAccessible(true);
+                    Object info = infoField.get(bound);
+                    if (info != null) {
+                        Object cl = info.getClass().getMethod("getClassLoader").invoke(info);
+                        if (cl instanceof ClassLoader) {
+                            return (ClassLoader) cl;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            Object app = at.getMethod("getApplication").invoke(thread);
+            if (app instanceof android.content.Context) {
+                ClassLoader cl = ((android.content.Context) app).getClassLoader();
+                if (cl != null) {
+                    return cl;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void hookChatLifecycle(final ClassLoader cl) {
+        hookPanelBgMethods(cl);
+        XposedHelpers.findAndHookMethod(CHATTING_UI, cl, "onCreate",
                 Bundle.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -65,7 +156,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                     }
                 });
 
-        XposedHelpers.findAndHookMethod(CHATTING_UI, lpparam.classLoader,
+        XposedHelpers.findAndHookMethod(CHATTING_UI, cl,
                 "onConfigurationChanged", Configuration.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -80,7 +171,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                     }
                 });
 
-        XposedHelpers.findAndHookMethod(CHATTING_UI, lpparam.classLoader, "onPause",
+        XposedHelpers.findAndHookMethod(CHATTING_UI, cl, "onPause",
                 new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -90,7 +181,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                     }
                 });
 
-        XposedHelpers.findAndHookMethod(CHATTING_UI, lpparam.classLoader, "onDestroy",
+        XposedHelpers.findAndHookMethod(CHATTING_UI, cl, "onDestroy",
                 new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -106,13 +197,15 @@ public class HookEntry implements IXposedHookLoadPackage {
                 });
     }
 
-    private static void hookHomeLifecycle(final XC_LoadPackage.LoadPackageParam lpparam) {
-        XposedHelpers.findAndHookMethod(LAUNCHER_UI, lpparam.classLoader, "onCreate",
+    private static void hookHomeLifecycle(final ClassLoader cl) {
+        XposedHelpers.findAndHookMethod(LAUNCHER_UI, cl, "onCreate",
                 Bundle.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
                             if (param.thisObject instanceof Activity) {
+                                HomeGlassHook.logIntent(
+                                        ((Activity) param.thisObject).getIntent(), "onCreate");
                                 HomeGlassHook.attach((Activity) param.thisObject);
                             }
                         } catch (Throwable throwable) {
@@ -121,7 +214,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                     }
                 });
 
-        XposedHelpers.findAndHookMethod(LAUNCHER_UI, lpparam.classLoader, "onDestroy",
+        XposedHelpers.findAndHookMethod(LAUNCHER_UI, cl, "onDestroy",
                 new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -135,7 +228,32 @@ public class HookEntry implements IXposedHookLoadPackage {
                     }
                 });
 
-        XposedHelpers.findAndHookMethod(LAUNCHER_UI, lpparam.classLoader,
+        XposedHelpers.findAndHookMethod(LAUNCHER_UI, cl, "onPause",
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        // Read-only lifecycle marker: the launcher went to a
+                        // full-screen page, so a later programmatic setTo(0) is
+                        // a return, not a tab tap.
+                        HomeGlassHook.onLauncherPause((Activity) param.thisObject);
+                    }
+                });
+
+        XposedHelpers.findAndHookMethod(LAUNCHER_UI, cl,
+                "onNewIntent", android.content.Intent.class, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        // Diagnostic: WeChat re-launches LauncherUI with extras
+                        // when 鏈嶅姟 closes; log what it asks for.
+                        try {
+                            HomeGlassHook.logIntent(
+                                    (android.content.Intent) param.args[0], "onNewIntent");
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+
+        XposedHelpers.findAndHookMethod(LAUNCHER_UI, cl,
                 "onConfigurationChanged", Configuration.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -150,10 +268,10 @@ public class HookEntry implements IXposedHookLoadPackage {
                 });
     }
 
-    private static void hookResume(String className, XC_LoadPackage.LoadPackageParam lpparam,
+    private static void hookResume(String className, ClassLoader cl,
                                    final boolean chat) {
         try {
-            XposedHelpers.findAndHookMethod(className, lpparam.classLoader, "onResume",
+            XposedHelpers.findAndHookMethod(className, cl, "onResume",
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
@@ -212,6 +330,53 @@ public class HookEntry implements IXposedHookLoadPackage {
     }
 
     /**
+     * 8.0.81's native home uses ConversationRecyclerView, not iq5.a1's ListView.
+     * Filter the conversation data source before the native adapter sees it so
+     * 好友 / 群聊 / 微信 grouping works in native design too.
+     */
+    private static void hookNativeHomeFilter(ClassLoader cl) {
+        // Different 8.0.81 builds ship different obfuscated base classes:
+        // zt5.e (device build) and iq5.e (the other build we support).
+        for (String base : new String[]{"zt5.e", "iq5.e"}) {
+            try {
+                Class<?> dataSource = XposedHelpers.findClass(base, cl);
+                // Do not resolve the obfuscated request class eagerly: it may live
+                // in a dex that is not loaded at hook-install time. Hook every
+                // overload named g and check the arg count instead.
+                XposedBridge.hookAllMethods(dataSource, "g", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length != 1) {
+                                return;
+                            }
+                            HomeConversationFilter.beforeNativeLoad(
+                                    param.thisObject, param.args[0]);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length != 1) {
+                                return;
+                            }
+                            HomeConversationFilter.filterNativeResult(
+                                    param.thisObject, param.getResult());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                XposedBridge.log(TAG + " native home filter hooked: " + base + ".g");
+            } catch (Throwable throwable) {
+                XposedBridge.log(TAG + " native home filter skipped " + base + ": "
+                        + throwable);
+            }
+        }
+    }
+
+    /**
      * Tracks the bottom tab through LauncherUIBottomTabView.setTo(int) so the
      * floating home bar follows the actual page instead of guessing from the
      * title text (the "Me" page has no title at all).
@@ -261,7 +426,39 @@ private static void hookHomeBottomTab(ClassLoader cl) {
                     "com.tencent.mm.ui.LauncherUIBottomTabView", cl, "setTo",
                     int.class, new XC_MethodHook() {
                         @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                if (!(param.args[0] instanceof Integer)) {
+                                    return;
+                                }
+                                int tab = (Integer) param.args[0];
+                                if (tab != 0 || !(param.thisObject instanceof android.view.View)) {
+                                    return;
+                                }
+                                // WeChat returns from a full-screen page (鎴?鈫?
+                                // 鏈嶅姟) with a programmatic setTo(0). The user
+                                // did not tap the home tab, so keep the tab they
+                                // were on. A real tap happens while the window
+                                // has focus and is left untouched.
+                                int keep = HomeGlassHook.tabToKeepOnProgrammaticZero(
+                                        (android.view.View) param.thisObject);
+                                if (keep > 0) {
+                                    // Swallow the call entirely: rewriting the
+                                    // argument makes WeChat's tab bar and its
+                                    // page switch disagree.
+                                    param.setResult(null);
+                                    param.setObjectExtra("wxglass_skip", Boolean.TRUE);
+                                    XposedBridge.log(TAG + " setTo(0) swallowed, stay " + keep);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+
+                        @Override
                         protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.getObjectExtra("wxglass_skip") != null) {
+                                return;
+                            }
                             try {
                                 Object tab = param.args[0];
                                 if (tab instanceof Integer) {
@@ -288,10 +485,10 @@ private static void hookHomeBottomTab(ClassLoader cl) {
         }
     }
 
-    private static void hookHomeUiTopMargin(final XC_LoadPackage.LoadPackageParam lpparam) {
+    private static void hookHomeUiTopMargin(final ClassLoader cl) {
         try {
             XposedHelpers.findAndHookMethod("com.tencent.mm.ui.HomeUI",
-                    lpparam.classLoader, "u", Activity.class, View.class,
+                    cl, "u", Activity.class, View.class,
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
@@ -331,11 +528,11 @@ private static void hookHomeBottomTab(ClassLoader cl) {
         return -1;
     }
 
-    private static void hookChatFooterPanel(final XC_LoadPackage.LoadPackageParam lpparam) {
+    private static void hookChatFooterPanel(final ClassLoader cl) {
         try {
             XposedHelpers.findAndHookMethod(
                     "com.tencent.mm.pluginsdk.ui.chat.ChatFooter",
-                    lpparam.classLoader, "r1", int.class,
+                    cl, "r1", int.class,
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
@@ -382,7 +579,20 @@ private static void hookHomeBottomTab(ClassLoader cl) {
      * Keep the native home ActionBar hidden. Only the container is hooked:
      * GONE on the parent hides the Toolbar/ActionMenuView as well.
      */
-    private static void hookExactBarVisibility(final XC_LoadPackage.LoadPackageParam lpparam) {
+    private static long lastBarReviveLog;
+
+    /** Diagnostic: prints who is re-showing the native top bar. */
+    private static void logBarRevive() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastBarReviveLog < 1500L) {
+            return;
+        }
+        lastBarReviveLog = now;
+        android.util.Log.i("WeChatGlassBar",
+                "ActionBarContainer -> VISIBLE", new Throwable("bar-revive"));
+    }
+
+    private static void hookExactBarVisibility(final ClassLoader cl) {
         XC_MethodHook hook = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
@@ -392,7 +602,9 @@ private static void hookHomeBottomTab(ClassLoader cl) {
                         return;
                     }
                     View view = (View) param.thisObject;
-                    if (isLauncherContext(view.getContext())) {
+                    if (isLauncherContext(view.getContext())
+                            && !HomeGlassHook.isEmbeddedChatActive(view.getContext())) {
+                        logBarRevive();
                         param.args[0] = View.GONE;
                     }
                 } catch (Throwable ignored) {
@@ -402,7 +614,24 @@ private static void hookHomeBottomTab(ClassLoader cl) {
         try {
             XposedHelpers.findAndHookMethod(
                     "androidx.appcompat.widget.ActionBarContainer",
-                    lpparam.classLoader, "setVisibility", int.class, hook);
+                    cl, "setVisibility", int.class, hook);
+            XposedHelpers.findAndHookMethod(
+                    "androidx.appcompat.widget.ActionBarContainer",
+                    cl, "setAlpha", float.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                if (((Float) param.args[0]) > 0f
+                                        && param.thisObject instanceof View
+                                        && isLauncherContext(((View) param.thisObject).getContext())
+                                        && !HomeGlassHook.isEmbeddedChatActive(
+                                                ((View) param.thisObject).getContext())) {
+                                    param.args[0] = 0f;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
         } catch (Throwable throwable) {
             XposedBridge.log(TAG + " visibility hook skipped: " + throwable);
         }
@@ -465,3 +694,4 @@ private static void hookPanelBgMethods(ClassLoader cl) { // hookPanelBgMethods
 
     private static boolean SHADOW_HOOKED;
 }
+

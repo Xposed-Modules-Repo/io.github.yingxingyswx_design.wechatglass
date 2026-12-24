@@ -3,6 +3,7 @@ import java.util.Date
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // Keep Gradle output out of app/, which publish.ps1 mirrors into the backup
@@ -11,19 +12,24 @@ layout.buildDirectory.set(rootProject.layout.projectDirectory.dir(".gradle-build
 
 android {
     namespace = "io.github.yingxingyswx_design.wechatglass"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "io.github.yingxingyswx_design.wechatglass"
         minSdk = 24
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.3.4.release"
+        versionCode = 142
+        versionName = "1.4.2.release"
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
     }
 
     signingConfigs {
@@ -48,6 +54,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        compose = true
     }
 
     packaging {
@@ -58,12 +65,23 @@ android {
 dependencies {
     compileOnly(files("libs/api-82.jar"))
     compileOnly("androidx.recyclerview:recyclerview:1.3.2")
+
+    implementation("io.github.kyant0:backdrop:2.0.2")
+    implementation("io.github.kyant0:shapes:1.2.1")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
+    implementation("org.jetbrains.compose.ui:ui:1.13.0")
+    implementation("org.jetbrains.compose.ui:ui-graphics:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.5-rc06")
+    implementation("com.google.android.material:material:1.14.0")
 }
 
 val copyApk = tasks.register<Copy>("copyApk") {
     from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
     into(rootProject.layout.projectDirectory.dir("out"))
-    rename { "wechat-glass-1.3.4.apk" }
+    rename { "wechat-glass-1.4.2.apk" }
 }
 
 // Every release ships the source archive next to the APK.
@@ -79,10 +97,10 @@ val sourceZip = tasks.register<Zip>("sourceZip") {
     }
     listOf("build.gradle.kts", "settings.gradle.kts", "gradle.properties", "gradlew",
         "gradlew.bat", "README.md", "HANDOFF.md", "VERSION.md",
-        "THIRD_PARTY_NOTICES.md").forEach { name ->
+        "THIRD_PARTY_NOTICES.md", "LICENSE").forEach { name ->
         from(rootProject.file(name))
     }
-    archiveFileName.set("wechat-glass-1.3.4-source.zip")
+    archiveFileName.set("wechat-glass-1.4.2-source.zip")
     destinationDirectory.set(rootProject.layout.projectDirectory.dir("out"))
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
@@ -117,14 +135,16 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         }
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm").format(Date())
         val appVersion = android.defaultConfig.versionName ?: "unknown"
-        val message = "build: 自动备份 $appVersion @ $stamp"
-        println("backup -> C:\\git\\wechat_chat_ui   ($message)")
+        val message = "build: 鑷姩澶囦唤 $appVersion @ $stamp"
+        println("backup -> C:\\git\\wechat_NewUI_kairu   ($message)")
         val process = ProcessBuilder(
             "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", script.absolutePath, "-Message", message
         ).directory(rootProject.projectDir).inheritIO().start()
         if (process.waitFor() != 0) {
-            throw GradleException("backup to C:\\git\\wechat_chat_ui failed")
+            throw GradleException("backup to C:\\git\\wechat_NewUI_kairu failed")
         }
     }
 }
+
+

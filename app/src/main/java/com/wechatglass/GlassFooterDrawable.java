@@ -15,9 +15,10 @@ import android.view.ViewGroup;
 final class GlassFooterDrawable extends Drawable {
     private final View footer;
     private final View anchor;
-    private final ViewGroup backdrop;
+    private ViewGroup backdrop;
     private RenderNode node;
     private RenderEffect effect;
+    private int lastBlur = -1;
     private final Path shape = new Path();
     private final android.graphics.Paint tintPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
@@ -30,6 +31,19 @@ final class GlassFooterDrawable extends Drawable {
         this.footer = footer;
         this.anchor = anchor;
         this.backdrop = backdrop;
+    }
+
+    /**
+     * The capture source. Must be the chat content container (wallpaper + list),
+     * not the message list alone: the list has no wallpaper, so the input glass
+     * would never show it.
+     */
+    void setBackdrop(ViewGroup backdrop) {
+        if (this.backdrop == backdrop) {
+            return;
+        }
+        this.backdrop = backdrop;
+        invalidateSelf();
     }
 
     /**
@@ -76,8 +90,10 @@ final class GlassFooterDrawable extends Drawable {
         node.endRecording();
         android.util.Log.i("WeChatGlass", "GF cap hasList=" + node.hasDisplayList()
                 + " " + width + "x" + height);
-        if (effect == null) {
-            effect = RenderEffect.createBlurEffect(24f, 24f, Shader.TileMode.CLAMP);
+        if (effect == null || lastBlur != HookConfig.glassBlur(footer.getContext())) {
+            lastBlur = HookConfig.glassBlur(footer.getContext());
+            float blur = lastBlur * footer.getResources().getDisplayMetrics().density;
+            effect = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP);
         }
         node.setRenderEffect(effect);
         float radius = height / 2f;
@@ -107,11 +123,8 @@ final class GlassFooterDrawable extends Drawable {
         tintPaint.setStyle(android.graphics.Paint.Style.FILL);
         tintPaint.setColor(Ui.isNight(footer.getContext()) ? 0x33000000 : 0x33FFFFFF);
         canvas.drawPath(shape, tintPaint);
-        // WeChat-gray hairline around the capsule
-        tintPaint.setStyle(android.graphics.Paint.Style.STROKE);
-        tintPaint.setStrokeWidth(footer.getResources().getDisplayMetrics().density);
-        tintPaint.setColor(Ui.isNight(footer.getContext()) ? 0x22FFFFFF : 0x33000000);
-        canvas.drawPath(shape, tintPaint);
+        // The outline is drawn by the LiquidGlassPanel rim, so no second stroke
+        // here: two nearly identical capsules looked like a double border.
         tintPaint.setStyle(android.graphics.Paint.Style.FILL);
         canvas.restoreToCount(save);
     }

@@ -84,13 +84,13 @@ final class M3PageHost {
         }
         View nativeList = findList(root);
         ViewGroup container;
-        if (nativeList != null && nativeList.getParent() instanceof ViewGroup) {
-            container = (ViewGroup) nativeList.getParent();
-        } else if (root instanceof ViewGroup) {
-            // The page is still building (WeChat shows its own 「正在加载」).
-            // Cover it with our page right away instead of leaving the native
-            // loading state visible; the data pass follows.
+        if (root instanceof ViewGroup) {
+            // Cover the whole page, not just the list container: the native
+            // page keeps its own header strip above the list, which showed as a
+            // grey band on 发现.
             container = (ViewGroup) root;
+        } else if (nativeList != null && nativeList.getParent() instanceof ViewGroup) {
+            container = (ViewGroup) nativeList.getParent();
         } else {
             return false;
         }
@@ -106,7 +106,8 @@ final class M3PageHost {
             if (page.getParent() instanceof ViewGroup) {
                 ((ViewGroup) page.getParent()).removeView(page);
             }
-            int index = nativeList == null ? container.getChildCount()
+            int index = nativeList == null || nativeList.getParent() != container
+                    ? container.getChildCount()
                     : container.indexOfChild(nativeList) + 1;
             container.addView(page, index, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -204,5 +205,45 @@ final class M3PageHost {
             }
             pages[i] = null;
         }
+    }
+
+    /**
+     * Opens WeChat's 服务 page by clicking its native row in the 我 page list,
+     * the same path M3GridPage uses for its 服务 card.
+     */
+    boolean openMeService(int returnTab) {
+        View root = pageRoot(3);
+        if (root == null) {
+            return false;
+        }
+        View listView = findList(root);
+        if (!(listView instanceof android.widget.AbsListView)) {
+            return false;
+        }
+        android.widget.AbsListView list = (android.widget.AbsListView) listView;
+        android.widget.ListAdapter adapter = list.getAdapter();
+        if (adapter == null) {
+            return false;
+        }
+        for (int pos = 0; pos < adapter.getCount(); pos++) {
+            Object item = adapter.getItem(pos);
+            if (!M3GridPage.isServiceTitle(M3GridPage.titleOf(item))) {
+                continue;
+            }
+            int first = list.getFirstVisiblePosition();
+            View row = list.getChildAt(pos - first);
+            try {
+                boolean opened = list.performItemClick(row != null ? row : list, pos,
+                        adapter.getItemId(pos));
+                if (opened) {
+                    HomeGlassHook.onServiceOpening(returnTab);
+                }
+                return opened;
+            } catch (Throwable throwable) {
+                android.util.Log.w("WeChatGlassPages", "open service click failed", throwable);
+                return false;
+            }
+        }
+        return false;
     }
 }

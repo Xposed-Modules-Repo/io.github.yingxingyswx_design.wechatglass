@@ -79,6 +79,55 @@ final class ChatBubbleStyler {
                 }
             };
     private static volatile boolean active;
+    /** Whether the bubble draws a tail; refreshed with the 600ms poller. */
+    private static volatile boolean bubbleTail;
+    /** Force message text white; off leaves WeChat's native colour untouched. */
+    private static volatile boolean forceWhiteText;
+    private static volatile boolean redPacketIconOn;
+    private static volatile boolean bubbleGlass;
+    private static volatile boolean bubbleGlassTint;
+    /** Skip the glass bubble's 1dp rim; read on every glass draw. */
+    private static volatile boolean bubbleNoRim;
+    private static volatile int bubbleGlassTintColor = 0xFF07C160;
+    private static volatile boolean stickerRoundOn;
+    private static volatile boolean bubbleStyleOn;
+    private static volatile int bubbleColorValue = 0xFF07C160;
+    private static boolean glassLoopRunning;
+
+    /**
+     * Background drawables are baked into the row's display list, so a scrolled
+     * bubble would keep the wallpaper crop from where it was first drawn.
+     * Invalidating the styled rows every frame keeps the glass aligned.
+     */
+    private static void ensureGlassLoop(View any) {
+        if (glassLoopRunning || any == null) {
+            return;
+        }
+        glassLoopRunning = true;
+        final android.os.Handler handler = new android.os.Handler(
+                android.os.Looper.getMainLooper());
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!bubbleGlass) {
+                    glassLoopRunning = false;
+                    return;
+                }
+                for (View view : APPLIED.keySet()) {
+                    if (view != null) {
+                        view.invalidate();
+                    }
+                }
+                handler.postDelayed(this, 16L);
+            }
+        });
+    }
+    private static final java.util.WeakHashMap<View, Boolean> PAG_HIDDEN =
+            new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<android.widget.ImageView,
+            android.graphics.drawable.Drawable> ICON_ORIGINAL = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<View, Integer> TEXT_ORIGINAL =
+            new java.util.WeakHashMap<>();
     private static int diagnosticItemsLogged;
     // The 600ms poller asks for the switch once per visible row; the hook side
     // may have to fall back to XSharedPreferences (file IO) when the broadcast
@@ -287,6 +336,11 @@ final class ChatBubbleStyler {
         return active;
     }
 
+    /** Called by {@link BubbleDrawable} while drawing a glass bubble. */
+    static boolean bubbleNoRim() {
+        return bubbleNoRim;
+    }
+
     static void attach(final android.app.Activity activity) {
         if (activity == null || SESSIONS.containsKey(activity)) {
             return;
@@ -301,8 +355,21 @@ final class ChatBubbleStyler {
                     return;
                 }
                 try {
-                    boolean enabled = !HookConfig.nativeList(activity);
+                    // Chat styling is a chat-page concern, not a home-list switch:
+                    // WeChat 8.0.81 opens chats inside LauncherUI even when the
+                    // home list stays native.
+                    boolean enabled = true;
                     session.enabled = enabled;
+                    bubbleTail = HookConfig.bubbleTail(activity);
+                    forceWhiteText = HookConfig.chatTextWhite(activity);
+                    redPacketIconOn = HookConfig.redPacketIcon(activity);
+                    bubbleGlass = HookConfig.bubbleGlass(activity);
+                    bubbleGlassTint = HookConfig.bubbleGlassTint(activity);
+                    bubbleNoRim = HookConfig.bubbleNoRim(activity);
+                    bubbleGlassTintColor = HookConfig.bubbleGlassTintColor(activity);
+                    stickerRoundOn = HookConfig.stickerRound(activity);
+                    bubbleStyleOn = HookConfig.bubbleStyle(activity);
+                    bubbleColorValue = HookConfig.bubbleColor(activity);
                     updateActive();
                     if (enabled) {
                         View decor = activity.getWindow() == null
@@ -419,12 +486,23 @@ final class ChatBubbleStyler {
         diagnosticItemsLogged = 0;
     }
 
+    /** Black on light bubble colours, white on dark ones. */
+    private static int readableTextColor(int color) {
+        double r = ((color >> 16) & 0xFF) / 255.0;
+        double g = ((color >> 8) & 0xFF) / 255.0;
+        double b = (color & 0xFF) / 255.0;
+        double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return luminance > 0.6 ? 0xFF1A1A1A : 0xFFFFFFFF;
+    }
+
     private static void styleItem(View item, Context context) {
         if (item == null) {
             return;
         }
-        if ("1".equals(prop("debug.wxglass.media.tree"))) {
-            dumpMediaTree(item, 0);
+        // Master switch: with bubble styling off nothing here may repaint a
+        // bubble, so leave WeChat's own bubbles completely untouched.
+        if (!bubbleStyleOn) {
+            return;
         }
         boolean roundAvatarOn = HookConfig.roundAvatarEnabled(context);
         boolean mediaBubbleOn = HookConfig.mediaBubbleEnabled(context);
@@ -495,7 +573,7 @@ final class ChatBubbleStyler {
             bubble = target;
         }
         if (bubble == null) {
-            bubble = item.findViewById(ID_BKJ);
+            bubble = item.findViewById(Ui.wechatId(context, "bkj", ID_BKJ));
         }
         String simpleFailure = bubble == null ? "bubble-missing"
                 : bubble == item ? "bubble-is-row"
@@ -532,8 +610,8 @@ final class ChatBubbleStyler {
             outgoing = bl[0] > rightMargin;
         }
         M3ColorScheme scheme = M3ColorScheme.forContext(context, true);
-        int color = scheme.primary;
-        int textColor = scheme.onPrimary;
+        int color = bubbleColorValue;
+        int textColor = readableTextColor(color);
 
         View cur = target;
         while (cur != null && cur != bubble) {
@@ -546,15 +624,25 @@ final class ChatBubbleStyler {
 
         float radius = M3Theme.dpF(context, M3Shape.LARGE_INCREASED);
         float tail = M3Theme.dpF(context, 7f);
-        BubbleDrawable shape = new BubbleDrawable(color, radius, tail, outgoing);
+        BubbleDrawable shape = new BubbleDrawable(color, radius, tail, outgoing,
+                bubbleTail);
+        shape.setAnchor(bubble);
+        shape.setGlass(bubbleGlass, bubbleGlassTint);
+        shape.setGlassTintColor(bubbleGlassTintColor);
         BubbleDrawable previous = APPLIED.get(bubble);
         if (previous != null && bubble.getBackground() == previous
-                && previous.matches(color, radius, tail, outgoing)) {
+                && previous.matches(color, radius, tail, outgoing, bubbleTail)
+                && previous.glassMode() == bubbleGlass
+                && previous.tintMode() == bubbleGlassTint
+                && previous.glassTintColor() == bubbleGlassTintColor) {
             updateMessageTime(item, bubble, avatar, context);
             return;
         }
         remember(bubble);
         bubble.setBackground(shape);
+        if (bubbleGlass) {
+            ensureGlassLoop(bubble);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             bubble.setBackgroundTintList(null);
         }
@@ -580,17 +668,17 @@ final class ChatBubbleStyler {
         }
         if (target instanceof TextView) {
             remember(target);
-            ((TextView) target).setTextColor(textColor);
+            applyMessageTextColor(target);
             M3Type.apply((TextView) target, M3Type.BODY_LARGE);
         } else {
             // MMNeat7extView extends View, not TextView.
             try {
                 remember(target);
-                target.getClass().getMethod("setTextColor", int.class)
-                        .invoke(target, textColor);
+                applyMessageTextColor(target);
             } catch (Throwable ignored) {
             }
         }
+        flattenNestedBubbles(bubble, target);
         logAppliedSurface("text", bubble);
         updateMessageTime(item, bubble, avatar, context);
     }
@@ -1561,6 +1649,30 @@ final class ChatBubbleStyler {
         roundStickers(view, context, 0, true);
     }
 
+    /** First ImageView with a drawable inside a sticker wrapper. */
+    private static android.widget.ImageView stickerImageView(View view, int depth) {
+        if (view == null || depth > 3) {
+            return null;
+        }
+        if (view instanceof android.widget.ImageView) {
+            android.widget.ImageView image = (android.widget.ImageView) view;
+            if (image.getDrawable() != null) {
+                return image;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                android.widget.ImageView found =
+                        stickerImageView(group.getChildAt(i), depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
     private static void roundStickers(View view, Context context, int depth) {
         roundStickers(view, context, depth, false);
     }
@@ -1573,7 +1685,10 @@ final class ChatBubbleStyler {
         boolean panelThumbnail = panelThumbnails
                 && isPanelStickerThumbnail(view, context);
         if (isStickerView(view) || panelThumbnail) {
-            final float radius = M3Theme.dpF(context, panelThumbnail ? 12f : 20f);
+            // Softer corners than before: panel thumbnails 4dp, chat stickers 10dp.
+            // With rounded corners off the sticker stays a plain square.
+            final float radius = stickerRoundOn
+                    ? M3Theme.dpF(context, panelThumbnail ? 4f : 10f) : 0f;
             boolean firstClip = ROUNDED_STICKERS.put(view, Boolean.TRUE) == null;
 
             // ImageViews are rounded through their drawable instead of clipToOutline.
@@ -1584,17 +1699,32 @@ final class ChatBubbleStyler {
             // wrapping them adds a drawable layer on every frame and the animation
             // stutters, so those are rounded by the view outline instead.
             boolean roundedByDrawable = false;
-            if (view instanceof android.widget.ImageView) {
-                android.widget.ImageView image = (android.widget.ImageView) view;
+            // Chat stickers are often a wrapper (RTChattingEmojiView) around an
+            // ImageView; the drawable — and therefore the stroke — lives inside it.
+            android.widget.ImageView image = stickerImageView(view, 0);
+            if (image != null) {
                 android.graphics.drawable.Drawable drawable = image.getDrawable();
+                // Undo any animated wrap left over from older builds so playback
+                // goes back to WeChat's own pipeline.
+                if (drawable instanceof RoundedRectClipDrawable
+                        && ((RoundedRectClipDrawable) drawable).getWrappedDrawable()
+                        instanceof android.graphics.drawable.Animatable) {
+                    android.graphics.drawable.Drawable inner =
+                            ((RoundedRectClipDrawable) drawable).getWrappedDrawable();
+                    remember(image);
+                    image.setImageDrawable(inner);
+                    drawable = inner;
+                }
                 boolean alreadyRounded = drawable instanceof RoundedRectClipDrawable
                         && ((RoundedRectClipDrawable) drawable).hasRadius(radius);
                 boolean animated = drawable instanceof android.graphics.drawable.Animatable;
+                // Never wrap animated drawables (GIF stickers): the extra layer
+                // stalls playback. They fall back to the view-outline clip.
                 if (drawable != null && !alreadyRounded && !animated) {
                     if (drawable instanceof RoundedRectClipDrawable) {
                         drawable = ((RoundedRectClipDrawable) drawable).getWrappedDrawable();
                     }
-                    remember(view);
+                    remember(image);
                     image.setImageDrawable(new RoundedRectClipDrawable(drawable, radius));
                     roundedByDrawable = true;
                 }
@@ -1869,8 +1999,8 @@ final class ChatBubbleStyler {
                     && !isDescendantOf(avatar, parent)
                     && parent.getWidth() >= candidateWidth
                     && parent.getHeight() >= candidateHeight
-                    && parent.getWidth() < item.getWidth() * 92 / 100
-                    && parent.getHeight() < item.getHeight() * 98 / 100
+                    && parent.getWidth() <= item.getWidth()
+                    && parent.getHeight() < item.getHeight() * 99 / 100
                     && parent.getWidth() - candidateWidth
                     <= M3Theme.dp(context, 160f)
                     && parent.getHeight() - candidateHeight
@@ -2010,17 +2140,26 @@ final class ChatBubbleStyler {
         // Transaction/red-packet cards always use the selected dark-palette
         // primary role, regardless of the current page brightness.
         M3ColorScheme cardScheme = M3ColorScheme.forContext(context, true);
-        int color = cardScheme.primary;
-        int textColor = cardScheme.onPrimary;
+        int color = bubbleColorValue;
+        int textColor = readableTextColor(color);
         float radius = M3Theme.dpF(context, M3Shape.LARGE_INCREASED);
         float tail = M3Theme.dpF(context, 7f);
-        BubbleDrawable shape = new BubbleDrawable(color, radius, tail, outgoing);
+        BubbleDrawable shape = new BubbleDrawable(color, radius, tail, outgoing,
+                bubbleTail);
+        shape.setAnchor(card);
+        shape.setGlass(bubbleGlass, bubbleGlassTint);
+        shape.setGlassTintColor(bubbleGlassTintColor);
         BubbleDrawable previous = APPLIED.get(card);
         boolean alreadyApplied = previous != null && card.getBackground() == previous
-                && previous.matches(color, radius, tail, outgoing);
+                && previous.matches(color, radius, tail, outgoing, bubbleTail)
+                && previous.glassMode() == bubbleGlass
+                && previous.tintMode() == bubbleGlassTint;
         if (!alreadyApplied) {
             remember(card);
             card.setBackground(shape);
+            if (bubbleGlass) {
+                ensureGlassLoop(card);
+            }
             if (android.os.Build.VERSION.SDK_INT >= 21) {
                 card.setBackgroundTintList(null);
             }
@@ -2036,7 +2175,305 @@ final class ChatBubbleStyler {
             }
         }
         applyCardTheme(card, card, avatar, textTarget, color, textColor, 0);
+        styleRedPacketCard(card);
         logAppliedSurface("card", card);
+    }
+
+    /**
+     * Quote/reply rows carry their own rounded card inside the message
+     * container. Painting the outer bubble leaves that inner card visible as a
+     * second bubble, so flatten nested containers that have a background and
+     * hold more than one text (the quote card) back to transparent.
+     */
+    /** White when the toggle is on, otherwise WeChat's native message colour. */
+    private static void applyMessageTextColor(View target) {
+        if (forceWhiteText) {
+            Integer original = TEXT_ORIGINAL.get(target);
+            if (original == null) {
+                original = readTextColor(target);
+                // A recycled row may still carry our white; remember native black
+                // instead so turning the toggle off really restores it.
+                if (original == null || original == 0xFFFFFFFF) {
+                    original = 0xFF000000;
+                }
+                TEXT_ORIGINAL.put(target, original);
+            }
+            writeTextColor(target, 0xFFFFFFFF);
+        } else {
+            Integer original = TEXT_ORIGINAL.remove(target);
+            if (original == null || original == 0xFFFFFFFF) {
+                original = 0xFF000000;
+            }
+            writeTextColor(target, original);
+        }
+    }
+
+    private static Integer readTextColor(View view) {
+        if (view instanceof TextView) {
+            return ((TextView) view).getCurrentTextColor();
+        }
+        try {
+            Object value = view.getClass().getMethod("getCurrentTextColor").invoke(view);
+            return value instanceof Integer ? (Integer) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeTextColor(View view, int color) {
+        if (view instanceof TextView) {
+            ((TextView) view).setTextColor(color);
+            return;
+        }
+        try {
+            view.getClass().getMethod("setTextColor", int.class).invoke(view, color);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Red packet cards put a PAG animation layer over the card icon, which is why
+     * replacing the ImageView alone had no visible effect (and hit transfers
+     * instead). Only cards that own a PAG layer are touched: the animation is
+     * made invisible and the icon becomes the themed gift glyph.
+     */
+    private static void styleRedPacketCard(View card) {
+        if (!redPacketIconOn) {
+            restoreNativeRedPacket();
+            return;
+        }
+        if (!hasPagLayer(card, 0)) {
+            return;
+        }
+        hidePagLayer(card, 0);
+        replaceCardIcon(card, 0);
+    }
+
+    /** Puts the PAG layer and the original icon back when the toggle is off. */
+    private static void restoreNativeRedPacket() {
+        if (PAG_HIDDEN.isEmpty() && ICON_ORIGINAL.isEmpty()) {
+            return;
+        }
+        for (View view : PAG_HIDDEN.keySet()) {
+            if (view != null) {
+                view.setVisibility(View.VISIBLE);
+            }
+        }
+        for (java.util.Map.Entry<android.widget.ImageView,
+                android.graphics.drawable.Drawable> entry : ICON_ORIGINAL.entrySet()) {
+            android.widget.ImageView image = entry.getKey();
+            if (image != null) {
+                image.setImageDrawable(entry.getValue());
+            }
+        }
+        PAG_HIDDEN.clear();
+        ICON_ORIGINAL.clear();
+        CARD_ICONS.clear();
+    }
+
+    private static boolean hasPagLayer(View root, int depth) {
+        if (root == null || depth > 6) {
+            return false;
+        }
+        if (root.getClass().getName().contains("PAGView")) {
+            return true;
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasPagLayer(group.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void hidePagLayer(View root, int depth) {
+        if (root == null || depth > 6) {
+            return;
+        }
+        if (root.getClass().getName().contains("PAGView")) {
+            PAG_HIDDEN.put(root, Boolean.TRUE);
+            if (root.getVisibility() != View.INVISIBLE) {
+                root.setVisibility(View.INVISIBLE);
+            }
+            return;
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                hidePagLayer(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    private static void replaceCardIcon(View root, int depth) {
+        if (root == null || depth > 6) {
+            return;
+        }
+        if (root instanceof android.widget.ImageView) {
+            android.widget.ImageView image = (android.widget.ImageView) root;
+            if (CARD_ICONS.containsKey(image)) {
+                return;
+            }
+            int w = image.getWidth();
+            int h = image.getHeight();
+            if (w > 0 && h > 0 && w <= M3Theme.dp(image.getContext(), 48f)
+                    && image.getDrawable() != null) {
+                CARD_ICONS.put(image, Boolean.TRUE);
+                ICON_ORIGINAL.put(image, image.getDrawable());
+                // WeChat tints card icons with the bubble/text colour; a tint
+                // would repaint the themed glyph black, so clear it first.
+                image.setImageTintList(null);
+                image.setColorFilter(null);
+                image.setImageDrawable(new ThemedIconDrawable(0xFFFFFFFF));
+            }
+            return;
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                replaceCardIcon(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    private static final java.util.WeakHashMap<View, Boolean> CARD_ICONS =
+            new java.util.WeakHashMap<>();
+
+    /**
+     * Red-packet / transfer cards carry a small coloured glyph. Replace it with a
+     * flat white silhouette: the original shape is rasterised and every colour is
+     * forced to white, which is the simplest monochrome form of the icon.
+     */
+    private static void tintCardIcons(View root, Context context, int depth) {
+        if (root == null || depth > 4) {
+            return;
+        }
+        if (root instanceof android.widget.ImageView) {
+            android.widget.ImageView image = (android.widget.ImageView) root;
+            if (CARD_ICONS.containsKey(image)) {
+                return;
+            }
+            int w = image.getWidth();
+            int h = image.getHeight();
+            int min = M3Theme.dp(context, 12f);
+            int max = M3Theme.dp(context, 48f);
+            if (w >= min && w <= max && h >= min && h <= max) {
+                android.graphics.drawable.Drawable drawable = image.getDrawable();
+                if (drawable != null) {
+                    CARD_ICONS.put(image, Boolean.TRUE);
+                    image.setImageDrawable(new ThemedIconDrawable(0xFFFFFFFF));
+                }
+            }
+            return;
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                tintCardIcons(group.getChildAt(i), context, depth + 1);
+            }
+        }
+    }
+
+    private static android.graphics.drawable.Drawable whiteSilhouette(
+            Context context, android.graphics.drawable.Drawable source, int size) {
+        try {
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    Math.max(1, size), Math.max(1, size),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+            android.graphics.drawable.Drawable copy = source.getConstantState() != null
+                    ? source.getConstantState().newDrawable() : source;
+            copy.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+            copy.draw(canvas);
+            canvas.drawColor(0xFFFFFFFF, android.graphics.PorterDuff.Mode.SRC_IN);
+            return new android.graphics.drawable.BitmapDrawable(
+                    context.getResources(), bitmap);
+        } catch (Throwable t) {
+            return source;
+        }
+    }
+
+    private static final java.util.WeakHashMap<View, Boolean> CARD_DUMPED =
+            new java.util.WeakHashMap<>();
+
+    /** Diagnostic: prints a rich card's object tree once, to locate its icon. */
+    private static void dumpRichCardTree(View root, int depth) {
+        if (root == null || depth > 5) {
+            return;
+        }
+        if (depth == 0) {
+            if (CARD_DUMPED.containsKey(root)) {
+                return;
+            }
+            CARD_DUMPED.put(root, Boolean.TRUE);
+        }
+        StringBuilder sb = new StringBuilder("card[")
+                .append(depth).append("] ")
+                .append(root.getClass().getName())
+                .append(" id=0x").append(Integer.toHexString(root.getId()))
+                .append(' ').append(root.getWidth()).append('x').append(root.getHeight());
+        android.graphics.drawable.Drawable bg = root.getBackground();
+        if (bg != null) {
+            sb.append(" bg=").append(bg.getClass().getSimpleName());
+        }
+        if (root instanceof android.widget.ImageView) {
+            android.graphics.drawable.Drawable d =
+                    ((android.widget.ImageView) root).getDrawable();
+            sb.append(" img=").append(d == null ? "null" : d.getClass().getSimpleName());
+        }
+        android.util.Log.i("WeChatGlassCard", sb.toString());
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                dumpRichCardTree(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    private static void flattenNestedBubbles(View bubble, View content) {
+        if (bubble instanceof ViewGroup) {
+            flattenNested(bubble, content, 0);
+        }
+    }
+
+    private static void flattenNested(View root, View content, int depth) {
+        if (depth > 4 || !(root instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) root;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child == content) {
+                continue;
+            }
+            String name = child.getClass().getSimpleName();
+            if (name.contains("Image") || name.contains("Avatar")) {
+                continue;
+            }
+            if (!(child instanceof TextView) && child.getBackground() != null
+                    && countTextViews(child, 0) >= 2) {
+                remember(child);
+                child.setBackground(null);
+            }
+            flattenNested(child, content, depth + 1);
+        }
+    }
+
+    private static int countTextViews(View view, int depth) {
+        if (view == null || depth > 4) {
+            return 0;
+        }
+        int count = view instanceof TextView ? 1 : 0;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                count += countTextViews(group.getChildAt(i), depth + 1);
+            }
+        }
+        return count;
     }
 
     /** Removes the bubble painted on a media view (the setting was turned off). */
@@ -2063,7 +2500,7 @@ final class ChatBubbleStyler {
             outgoing = loc[0] > screen - (loc[0] + media.getWidth());
         }
         M3ColorScheme scheme = M3ColorScheme.forContext(context, true);
-        int color = scheme.primary;
+        int color = bubbleColorValue;
         float radius = M3Theme.dpF(context, M3Shape.LARGE_INCREASED);
         float tail = M3Theme.dpF(context, 7f);
         // The bubble is the media's own background, grown past the media's bounds
@@ -2074,7 +2511,10 @@ final class ChatBubbleStyler {
         float outsetX = media.getWidth() * 0.059f;
         float outsetY = media.getHeight() * 0.059f;
         BubbleDrawable shape = new BubbleDrawable(color, radius, tail, outgoing,
-                outsetX, outsetY);
+                outsetX, outsetY, bubbleTail);
+        shape.setAnchor(media);
+        shape.setGlass(bubbleGlass, bubbleGlassTint);
+        shape.setGlassTintColor(bubbleGlassTintColor);
         clearMediaVisualBackgrounds(media, media, avatar, context, 0);
         // roundStickers re-enables clipToOutline every pass; it clips the grown
         // bubble (and the tail above the media) back to the media's bounds, so it
@@ -2090,11 +2530,18 @@ final class ChatBubbleStyler {
         }
         BubbleDrawable previous = APPLIED.get(media);
         if (previous != null && media.getBackground() == previous
-                && previous.matches(color, radius, tail, outgoing, outsetX, outsetY)) {
+                && previous.matches(color, radius, tail, outgoing, outsetX, outsetY,
+                        bubbleTail)
+                && previous.glassMode() == bubbleGlass
+                && previous.tintMode() == bubbleGlassTint
+                && previous.glassTintColor() == bubbleGlassTintColor) {
             return;
         }
         remember(media);
         media.setBackground(shape);
+        if (bubbleGlass) {
+            ensureGlassLoop(media);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             media.setBackgroundTintList(null);
         }

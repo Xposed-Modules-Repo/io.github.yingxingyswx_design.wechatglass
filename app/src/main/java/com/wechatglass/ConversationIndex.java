@@ -47,6 +47,11 @@ final class ConversationIndex {
     private static volatile int version;
     /** Conversation storage handle, cached so refresh() re-queries without re-resolving. */
     private static Object conversationDb;
+    /**
+     * 8.0.81 moved the storage entry to o61.i9 and changed the database
+     * raw-query method from A(String, Object[]) to C(String, String[]).
+     */
+    private static volatile boolean modernStorage;
     /** Read-only contact DB handle, kept only for the P0 column probe. */
     /** Logged-in account, excluded from the contacts list. */
     private static volatile String selfUsername = "";
@@ -56,6 +61,26 @@ final class ConversationIndex {
 
     static boolean loaded() {
         return loaded;
+    }
+
+    /** Total unread across friends, groups and system conversations. */
+    static int totalUnread() {
+        int total = 0;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        total += sumUnread(FRIENDS, seen);
+        total += sumUnread(GROUPS, seen);
+        total += sumUnread(SYSTEM, seen);
+        return total;
+    }
+
+    private static int sumUnread(List<Entry> entries, java.util.HashSet<String> seen) {
+        int sum = 0;
+        for (Entry entry : entries) {
+            if (entry.unread > 0 && seen.add(entry.username)) {
+                sum += entry.unread;
+            }
+        }
+        return sum;
     }
 
     static int version() {
@@ -102,18 +127,19 @@ final class ConversationIndex {
             return;
         }
         try {
-            Class<?> serviceClass = de.robv.android.xposed.XposedHelpers
-                    .findClass("l51.i9", cl);
-            Object container = de.robv.android.xposed.XposedHelpers
-                    .callStaticMethod(serviceClass, "b");
-            Object contactStorage = de.robv.android.xposed.XposedHelpers
-                    .callMethod(container, "r");
-            Object conversationStorage = de.robv.android.xposed.XposedHelpers
-                    .callMethod(container, "s");
-            Object contactDb = de.robv.android.xposed.XposedHelpers
-                    .getObjectField(contactStorage, "d");
-            conversationDb = de.robv.android.xposed.XposedHelpers
-                    .getObjectField(conversationStorage, "d");
+            Object[] handles;
+            try {
+                handles = resolveStorage(cl, "o61.i9");
+                modernStorage = true;
+            } catch (Throwable modernMissing) {
+                // Keep the 8.0.79 entry point for older WeChat builds. The
+                // class name alone is not proof: obfuscated names get reused,
+                // so require r()/s() and the database field to resolve.
+                handles = resolveStorage(cl, "l51.i9");
+                modernStorage = false;
+            }
+            Object contactDb = handles[0];
+            conversationDb = handles[1];
 
             Map<String, Entry> conversations = queryConversations(conversationDb);
 
@@ -260,11 +286,45 @@ final class ConversationIndex {
         return n;
     }
 
+    /**
+     * Resolves {contact database, conversation database} from a WeChat storage
+     * entry class, throwing if the class does not have the expected object
+     * shape (this is how old/new obfuscated names are told apart safely).
+     */
+    private static Object[] resolveStorage(ClassLoader cl, String entryClass)
+            throws Throwable {
+        Class<?> serviceClass = de.robv.android.xposed.XposedHelpers
+                .findClass(entryClass, cl);
+        Object container = de.robv.android.xposed.XposedHelpers
+                .callStaticMethod(serviceClass, "b");
+        Object contactStorage = de.robv.android.xposed.XposedHelpers
+                .callMethod(container, "r");
+        Object conversationStorage = de.robv.android.xposed.XposedHelpers
+                .callMethod(container, "s");
+        Object contactDb = de.robv.android.xposed.XposedHelpers
+                .getObjectField(contactStorage, "d");
+        Object conversationDb = de.robv.android.xposed.XposedHelpers
+                .getObjectField(conversationStorage, "d");
+        if (contactDb == null || conversationDb == null) {
+            throw new IllegalStateException("storage database is null");
+        }
+        return new Object[]{contactDb, conversationDb};
+    }
+
+    /** Runs a read-only raw SQL query across old and new WeChat storage APIs. */
+    private static Cursor rawQuery(Object db, String sql) throws Throwable {
+        if (modernStorage) {
+            return (Cursor) de.robv.android.xposed.XposedHelpers
+                    .callMethod(db, "C", sql, new String[0]);
+        }
+        return (Cursor) de.robv.android.xposed.XposedHelpers
+                .callMethod(db, "A", sql, null);
+    }
+
     private static void logCount(Object db, String label, String sql) {
         Cursor cursor = null;
         try {
-            cursor = (Cursor) de.robv.android.xposed.XposedHelpers
-                    .callMethod(db, "A", sql, null);
+            cursor = rawQuery(db, sql);
             if (cursor != null && cursor.moveToFirst()) {
                 android.util.Log.i("WeChatGlass", "HL count " + label + "=" + cursor.getInt(0));
             }
@@ -284,8 +344,7 @@ final class ConversationIndex {
         List<Entry> out = new ArrayList<>();
         Cursor cursor = null;
         try {
-            cursor = (Cursor) de.robv.android.xposed.XposedHelpers
-                    .callMethod(db, "A", sql, null);
+            cursor = rawQuery(db, sql);
             if (cursor != null) {
                 int userCol = cursor.getColumnIndex("username");
                 int nickCol = cursor.getColumnIndex("nickname");
@@ -329,10 +388,10 @@ final class ConversationIndex {
         Map<String, Entry> out = new HashMap<>();
         Cursor cursor = null;
         try {
-            cursor = (Cursor) de.robv.android.xposed.XposedHelpers.callMethod(db, "A",
+            cursor = rawQuery(db,
                     "select username, digest, content, msgType, conversationTime,"
                             + " unReadCount, flag from rconversation"
-                            + " order by flag desc, conversationTime desc", null);
+                            + " order by flag desc, conversationTime desc");
             if (cursor != null) {
                 int userCol = cursor.getColumnIndex("username");
                 int digestCol = cursor.getColumnIndex("digest");
@@ -385,8 +444,8 @@ final class ConversationIndex {
         Map<String, String> out = new HashMap<>();
         Cursor cursor = null;
         try {
-            cursor = (Cursor) de.robv.android.xposed.XposedHelpers.callMethod(db, "A",
-                    "select username, nickname, conRemark from rcontact", null);
+            cursor = rawQuery(db,
+                    "select username, nickname, conRemark from rcontact");
             if (cursor != null) {
                 int userCol = cursor.getColumnIndex("username");
                 int nickCol = cursor.getColumnIndex("nickname");
@@ -579,8 +638,8 @@ final class ConversationIndex {
     private static String querySelfUsername(Object db) {
         Cursor cursor = null;
         try {
-            cursor = (Cursor) de.robv.android.xposed.XposedHelpers.callMethod(
-                    db, "A", "select value from userinfo where id=2 and type=3 limit 1", null);
+            cursor = rawQuery(db,
+                    "select value from userinfo where id=2 and type=3 limit 1");
             if (cursor != null && cursor.moveToFirst()) {
                 String value = cursor.getString(0);
                 return value == null ? "" : value;
