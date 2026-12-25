@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.ImageView
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -42,6 +44,11 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
+
+/** Callback for {@link MiuixDialogs#showOptionList}. */
+interface OnOptionSelected {
+    fun onSelected(index: Int)
+}
 
 /** All app dialogs in Miuix mode. Material mode keeps using M3EDialog. */
 object MiuixDialogs {
@@ -75,6 +82,75 @@ object MiuixDialogs {
                     if (dismissOnAction) dialog?.dismiss()
                 },
                 positiveIsError = positiveIsError,
+            )
+        }
+        dialog = window
+        window.show()
+        return window
+    }
+
+    /** Message dialog with one extra small clickable line below the message. */
+    /** A simple list of tappable options. */
+    @JvmStatic
+    fun showOptionList(
+        activity: Activity,
+        title: String?,
+        subtitle: String?,
+        options: Array<String>,
+        onSelected: OnOptionSelected,
+        cancelable: Boolean,
+    ): Dialog {
+        var dialog: Dialog? = null
+        val window = MiuixDialogWindow(activity, cancelable) {
+            OptionListContent(
+                title = title,
+                subtitle = subtitle,
+                options = options,
+                onSelected = { index ->
+                    dialog?.dismiss()
+                    onSelected.onSelected(index)
+                },
+                onDismiss = { dialog?.dismiss() },
+            )
+        }
+        dialog = window
+        window.show()
+        return window
+    }
+
+    @JvmStatic
+    fun showMessageWithFooter(
+        activity: Activity,
+        title: String?,
+        message: String,
+        footer: String?,
+        onFooter: Runnable?,
+        positive: String?,
+        onPositive: Runnable?,
+        negative: String?,
+        onNegative: Runnable?,
+        positiveIsError: Boolean,
+        dismissOnAction: Boolean,
+        cancelable: Boolean,
+    ): Dialog {
+        var dialog: Dialog? = null
+        val window = MiuixDialogWindow(activity, cancelable) {
+            MessageContent(
+                title = title,
+                message = message,
+                positive = positive,
+                onPositive = {
+                    onPositive?.run()
+                    if (dismissOnAction) dialog?.dismiss()
+                },
+                negative = negative,
+                onNegative = {
+                    onNegative?.run()
+                    if (dismissOnAction) dialog?.dismiss()
+                },
+                positiveIsError = positiveIsError,
+                footer = footer,
+                onFooter = { onFooter?.run() },
             )
         }
         dialog = window
@@ -194,6 +270,8 @@ private fun MessageContent(
     onNegative: () -> Unit,
     positiveIsError: Boolean,
     messageIsError: Boolean = false,
+    footer: String? = null,
+    onFooter: (() -> Unit)? = null,
 ) {
     val maxBodyHeight = (LocalConfiguration.current.screenHeightDp * 0.42f).dp
     DialogCard {
@@ -220,6 +298,16 @@ private fun MessageContent(
                 } else {
                     MiuixTheme.colorScheme.onBackgroundVariant
                 },
+            )
+        }
+        if (!footer.isNullOrBlank() && onFooter != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = footer,
+                style = MiuixTheme.textStyles.body2,
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.primary,
+                modifier = Modifier.clickable { onFooter() },
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
@@ -257,6 +345,60 @@ private fun MessageContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OptionListContent(
+    title: String?,
+    subtitle: String?,
+    options: Array<String>,
+    onSelected: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DialogCard {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MiuixTheme.textStyles.title3,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onBackground,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = MiuixTheme.textStyles.body2,
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+        options.forEachIndexed { index, option ->
+            Text(
+                text = option,
+                style = MiuixTheme.textStyles.body2,
+                fontSize = 16.sp,
+                color = MiuixTheme.colorScheme.onBackground,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelected(index) }
+                    .padding(vertical = 12.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        TextButton(
+            text = "取消",
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.textButtonColors(
+                color = androidx.compose.ui.graphics.Color.Transparent,
+                disabledColor = androidx.compose.ui.graphics.Color.Transparent,
+                textColor = MiuixTheme.colorScheme.primary,
+                disabledTextColor = MiuixTheme.colorScheme.disabledPrimaryButton,
+            ),
+        )
     }
 }
 

@@ -125,7 +125,7 @@ private fun MiuixAboutPage(version: String) {
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = "本模块造成的任何后果，本模块开发者概不负责。\n"
-                            + "非液态玻璃选项需要微信运行时动态注入！",
+                            + "部分选项需要重启微信",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.Bold,
@@ -146,6 +146,21 @@ private fun MiuixAboutPage(version: String) {
                             prefs.edit().putBoolean(Miuix.KEY_STYLE, on).commit()
                             activity?.intent?.putExtra("show_about", true)
                             activity?.recreate()
+                        },
+                    )
+                }
+            }
+
+            item { SmallTitle("调试") }
+            item {
+                Card(insideMargin = PaddingValues(0.dp)) {
+                    ArrowPreference(
+                        title = "调试功能",
+                        summary = "复现bug，将日志交给开发者更容易修复",
+                        onClick = {
+                            context.startActivity(
+                                android.content.Intent(context, DebugActivity::class.java)
+                            )
                         },
                     )
                 }

@@ -67,9 +67,14 @@ public class SettingsActivity extends ComponentActivity {
     private TextView statusRootValue;
     private TextView statusInjectValue;
     private TextView statusConflictValue;
+    private TextView statusScopeValue;
     private volatile boolean stateReceived;
     private int statusGeneration;
     private boolean hasResumed;
+    private android.app.Dialog prerequisiteDialog;
+    private volatile boolean prerequisiteChecking;
+    private boolean prerequisitesBypassed;
+    private boolean prerequisitesSatisfied;
     private M3Switch monetSwitch;
     private M3Switch messageTimeSwitch;
     private M3Switch balanceCardSwitch;
@@ -125,6 +130,7 @@ public class SettingsActivity extends ComponentActivity {
     /** True enables friend/group conversation grouping; default is flat. */
     static final String KEY_CONVERSATION_GROUPING = "conversation_grouping";
     static final String KEY_ANTI_REVOKE = "anti_revoke";
+    private static final String KEY_PREREQ_SKIP = "prereq_skip";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -845,6 +851,7 @@ public class SettingsActivity extends ComponentActivity {
         registerStateReceiver();
         refreshStatus();
         checkConflictAsync(false);
+        DebugConfig.syncDebugProp(this);
     }
 
     private static int withAlpha(int color, int alpha) {
@@ -1021,6 +1028,10 @@ public class SettingsActivity extends ComponentActivity {
                 if (statusInjectValue != null) {
                     setStatusValue(statusInjectValue, "已注入微信", true);
                 }
+                if (!prerequisitesBypassed
+                        && (!prerequisitesSatisfied || prerequisiteDialog != null)) {
+                    ensurePrerequisites();
+                }
                 if (userToggled) {
                     return;
                 }
@@ -1192,7 +1203,7 @@ public class SettingsActivity extends ComponentActivity {
     }
 
     /** Sends both switches to WeChat's process. */
-    private void pushConfig() {
+    void pushConfig() {
         try {
             Intent intent = new Intent(ACTION);
             intent.setPackage("com.tencent.mm");
@@ -1242,6 +1253,14 @@ public class SettingsActivity extends ComponentActivity {
                     unifiedListSwitch != null && unifiedListSwitch.isChecked());
             intent.putExtra("anti_revoke",
                     antiRevokeSwitch != null && antiRevokeSwitch.isChecked());
+            intent.putExtra(DebugConfig.KEY_DEBUG_MODE,
+                    DebugConfig.debugMode(this));
+            intent.putExtra(DebugConfig.KEY_DEBUG_XLOG,
+                    DebugConfig.xlogLogcat(this));
+            intent.putExtra(DebugConfig.KEY_DEBUG_VERBOSE,
+                    DebugConfig.moduleDebugMode(this) && DebugConfig.moduleVerbose(this));
+            intent.putExtra(DebugConfig.KEY_DEBUG_INCLUDE_TEXT,
+                    DebugConfig.includeText(this));
             sendBroadcast(intent);
             // Verify against the actual WeChat-side prefs instead of trusting
             // the local switch forever. This also refreshes the injection
@@ -1424,7 +1443,9 @@ public class SettingsActivity extends ComponentActivity {
         statusRootValue = statusValueView(onBg);
         statusInjectValue = statusValueView(onBg);
         statusConflictValue = statusValueView(onBg);
+        statusScopeValue = statusValueView(onBg);
         box.addView(statusRow("Root", statusRootValue, onVar));
+        box.addView(statusRow("LSPosed 作用域", statusScopeValue, onVar));
         box.addView(statusRow("LSPosed 注入", statusInjectValue, onVar));
         box.addView(statusRow("导航栏模块冲突", statusConflictValue, onVar));
 
@@ -1461,6 +1482,9 @@ public class SettingsActivity extends ComponentActivity {
         }
         final int generation = ++statusGeneration;
         statusRootValue.setText("检测中…");
+        if (statusScopeValue != null) {
+            statusScopeValue.setText("检测中…");
+        }
         statusInjectValue.setText("等待微信回应…");
         statusConflictValue.setText("检测中…");
         stateReceived = false;
@@ -1498,8 +1522,145 @@ public class SettingsActivity extends ComponentActivity {
                 if (!stateReceived) {
                     setStatusValue(statusInjectValue, "未注入 / 微信未运行", false);
                 }
+                ensurePrerequisites();
             }
         }, 1800);
+    }
+
+    /**
+     * The App cannot be used without root and the LSPosed module/scope for
+     * this user. The dialog has no cancel action, no back dismiss and no
+     * outside-touch dismiss.
+     */
+    private void ensurePrerequisites() {
+        if (!prerequisitesBypassed
+                && getSharedPreferences(PREFS, 0).getBoolean(KEY_PREREQ_SKIP, false)) {
+            prerequisitesBypassed = true;
+        }
+        if (prerequisitesBypassed) {
+            dismissPrerequisiteDialog();
+            if (statusScopeValue != null) {
+                setStatusValue(statusScopeValue, "已跳过检测", true);
+            }
+            return;
+        }
+        if (prerequisiteChecking) {
+            return;
+        }
+        prerequisiteChecking = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final PrerequisiteGuard.Status status =
+                        PrerequisiteGuard.check(stateReceived);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        prerequisiteChecking = false;
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (prerequisitesBypassed) {
+                            dismissPrerequisiteDialog();
+                            return;
+                        }
+                        // The STATE broadcast may have arrived while the root
+                        // check was running; re-evaluate before showing a block.
+                        if (!status.ok() && status.root && !status.injected
+                                && stateReceived) {
+                            ensurePrerequisites();
+                            return;
+                        }
+                        if (statusScopeValue != null) {
+                            setStatusValue(statusScopeValue,
+                                    PrerequisiteGuard.summary(status), status.ok());
+                        }
+                        prerequisitesSatisfied = status.ok();
+                        if (status.ok()) {
+                            dismissPrerequisiteDialog();
+                            return;
+                        }
+                        showPrerequisiteDialog(status);
+                    }
+                });
+            }
+        }, "wxglass-prereq").start();
+    }
+
+    private void showPrerequisiteDialog(final PrerequisiteGuard.Status status) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        dismissPrerequisiteDialog();
+        String title = status.root ? "需要 LSPosed 作用域" : "需要 Root 权限";
+        String message = PrerequisiteGuard.blockingMessage(status);
+        Runnable retry = new Runnable() {
+            @Override
+            public void run() {
+                ensurePrerequisites();
+            }
+        };
+        Runnable exit = new Runnable() {
+            @Override
+            public void run() {
+                finish();
+            }
+        };
+        final Runnable bypass = new Runnable() {
+            @Override
+            public void run() {
+                prerequisitesBypassed = true;
+                getSharedPreferences(PREFS, 0).edit()
+                        .putBoolean(KEY_PREREQ_SKIP, true).commit();
+                dismissPrerequisiteDialog();
+                if (statusScopeValue != null) {
+                    setStatusValue(statusScopeValue, "已跳过检测", true);
+                }
+            }
+        };
+        android.app.Dialog dialog;
+        if (Miuix.enabled(this)) {
+            dialog = MiuixDialogs.showMessageWithFooter(this, title, message,
+                    "我已经给予", bypass, "重试", retry, "退出", exit,
+                    true, false, false);
+        } else {
+            com.wechatglass.m3.M3ColorScheme scheme =
+                    com.wechatglass.m3.M3Theme.colors(this);
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            TextView body = new TextView(this);
+            com.wechatglass.m3.M3Type.apply(body,
+                    com.wechatglass.m3.M3Type.BODY_MEDIUM);
+            body.setText(message);
+            body.setTextColor(scheme.onSurfaceVariant);
+            content.addView(body, new LinearLayout.LayoutParams(-1, -2));
+            TextView footer = new TextView(this);
+            com.wechatglass.m3.M3Type.apply(footer,
+                    com.wechatglass.m3.M3Type.BODY_SMALL);
+            footer.setText("我已经给予");
+            footer.setTextColor(scheme.primary);
+            footer.setPadding(0, dp(12), 0, 0);
+            footer.setClickable(true);
+            footer.setFocusable(true);
+            footer.setOnClickListener(v -> bypass.run());
+            content.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+            dialog = com.wechatglass.m3.M3EDialog.show(this, title, content,
+                    "重试", retry, null, null, "退出", exit, true, false);
+        }
+        prerequisiteDialog = dialog;
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+    }
+
+    private void dismissPrerequisiteDialog() {
+        if (prerequisiteDialog == null) {
+            return;
+        }
+        try {
+            prerequisiteDialog.dismiss();
+        } catch (Throwable ignored) {
+        }
+        prerequisiteDialog = null;
     }
 
     private void setStatusValue(TextView value, String text, boolean ok) {

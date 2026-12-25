@@ -6,6 +6,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Build;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -66,6 +72,11 @@ public final class HookConfig {
     static final String KEY_CONVERSATION_GROUPING = "conversation_grouping";
     /** Anti-revoke switch; default off, and it is a risk feature. */
     static final String KEY_ANTI_REVOKE = "anti_revoke";
+    /** App-side debug switches mirrored into WeChat's prefs. */
+    static final String KEY_DEBUG_MODE = DebugConfig.KEY_DEBUG_MODE;
+    static final String KEY_DEBUG_XLOG = DebugConfig.KEY_DEBUG_XLOG;
+    static final String KEY_DEBUG_VERBOSE = DebugConfig.KEY_DEBUG_VERBOSE;
+    static final String KEY_DEBUG_INCLUDE_TEXT = DebugConfig.KEY_DEBUG_INCLUDE_TEXT;
     static final int DEFAULT_SEED = 0xFF07C160;
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
@@ -99,6 +110,39 @@ public final class HookConfig {
                     }
                     if (ACTION_QUERY.equals(intent.getAction())) {
                         android.util.Log.i("WeChatGlassCfg", "QUERY received");
+                        sendState(ctx);
+                        return;
+                    }
+                    if (DebugConfig.ACTION_DUMP.equals(intent.getAction())) {
+                        boolean includeText = intent.getBooleanExtra(
+                                KEY_DEBUG_INCLUDE_TEXT, false);
+                        if (debugModeEnabled(ctx)) {
+                            DebugSnapshot.dump(ctx, includeText
+                                    && debugIncludeTextEnabled(ctx));
+                        } else {
+                            android.util.Log.i("WeChatGlassDump",
+                                    "snapshot ignored: debug mode off");
+                        }
+                        return;
+                    }
+                    if (DebugConfig.ACTION_CONFIG.equals(intent.getAction())) {
+                        boolean debugMode = intent.getBooleanExtra(KEY_DEBUG_MODE, false);
+                        boolean debugXlog = intent.getBooleanExtra(KEY_DEBUG_XLOG, debugMode);
+                        boolean debugVerbose = intent.getBooleanExtra(
+                                KEY_DEBUG_VERBOSE, false);
+                        boolean debugIncludeText = intent.getBooleanExtra(
+                                KEY_DEBUG_INCLUDE_TEXT, false);
+                        ctx.getSharedPreferences(PREFS, 0).edit()
+                                .putBoolean(KEY_DEBUG_MODE, debugMode)
+                                .putBoolean(KEY_DEBUG_XLOG, debugXlog)
+                                .putBoolean(KEY_DEBUG_VERBOSE, debugVerbose)
+                                .putBoolean(KEY_DEBUG_INCLUDE_TEXT, debugIncludeText)
+                                .apply();
+                        DebugXlog.onConfigChanged(ctx);
+                        android.util.Log.i("WeChatGlassCfg",
+                                "debug config mode=" + debugMode + " xlog=" + debugXlog
+                                        + " verbose=" + debugVerbose
+                                        + " includeText=" + debugIncludeText);
                         sendState(ctx);
                         return;
                     }
@@ -137,6 +181,11 @@ public final class HookConfig {
                     boolean conversationGrouping = intent.getBooleanExtra(
                             KEY_CONVERSATION_GROUPING, false);
                     boolean antiRevoke = intent.getBooleanExtra(KEY_ANTI_REVOKE, false);
+                    boolean debugMode = intent.getBooleanExtra(KEY_DEBUG_MODE, false);
+                    boolean debugXlog = intent.getBooleanExtra(KEY_DEBUG_XLOG, false);
+                    boolean debugVerbose = intent.getBooleanExtra(KEY_DEBUG_VERBOSE, false);
+                    boolean debugIncludeText = intent.getBooleanExtra(
+                            KEY_DEBUG_INCLUDE_TEXT, false);
                     ctx.getSharedPreferences(PREFS, 0).edit()
                             .putBoolean(KEY_GLASS, glass)
                             .putBoolean(KEY_NATIVE_LIST, nativeList)
@@ -163,13 +212,20 @@ public final class HookConfig {
                             .putInt(KEY_GLASS_SATURATION, glassSaturation)
                             .putBoolean(KEY_CONVERSATION_GROUPING, conversationGrouping)
                             .putBoolean(KEY_ANTI_REVOKE, antiRevoke)
+                            .putBoolean(KEY_DEBUG_MODE, debugMode)
+                            .putBoolean(KEY_DEBUG_XLOG, debugXlog)
+                            .putBoolean(KEY_DEBUG_VERBOSE, debugVerbose)
+                            .putBoolean(KEY_DEBUG_INCLUDE_TEXT, debugIncludeText)
                             .apply();
+                    DebugXlog.onConfigChanged(ctx);
                     com.wechatglass.m3.M3Theme.refresh();
                     android.util.Log.i("WeChatGlass", "config broadcast glass=" + glass
                             + " nativeList=" + nativeList + " monet=" + monet
                             + " seed=#" + Integer.toHexString(seed)
                             + " glassCfg=" + glassBlur + "/" + glassRefraction + "/"
-                            + glassAmount + "/" + glassWash + "/" + glassSaturation);
+                            + glassAmount + "/" + glassWash + "/" + glassSaturation
+                            + " debug=" + debugMode + "/" + debugXlog + "/"
+                            + debugVerbose + "/" + debugIncludeText);
                     Runnable listener = onChange;
                     if (listener != null) {
                         listener.run();
@@ -186,6 +242,8 @@ public final class HookConfig {
             };
             IntentFilter filter = new IntentFilter(ACTION);
             filter.addAction(ACTION_QUERY);
+            filter.addAction(DebugConfig.ACTION_DUMP);
+            filter.addAction(DebugConfig.ACTION_CONFIG);
             if (Build.VERSION.SDK_INT >= 33) {
                 context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
             } else {
@@ -237,6 +295,11 @@ public final class HookConfig {
         reply.putExtra(KEY_GLASS_SATURATION, glassSaturation(ctx));
         reply.putExtra(KEY_CONVERSATION_GROUPING, conversationGrouping(ctx));
         reply.putExtra(KEY_ANTI_REVOKE, antiRevokeEnabled(ctx));
+        reply.putExtra(KEY_DEBUG_MODE, debugModeEnabled(ctx));
+        reply.putExtra(KEY_DEBUG_XLOG, debugXlogLogcat(ctx));
+        reply.putExtra(KEY_DEBUG_VERBOSE, debugVerboseEnabled(ctx));
+        reply.putExtra(KEY_DEBUG_INCLUDE_TEXT, debugIncludeTextEnabled(ctx));
+        reply.putExtra("debug_xlog_active", DebugXlog.isActive(ctx));
         ctx.sendBroadcast(reply);
         android.util.Log.i("WeChatGlassCfg", "STATE sent");
     }
@@ -300,6 +363,126 @@ public final class HookConfig {
     /** Anti-revoke is opt-in and off by default. */
     static boolean antiRevokeEnabled(Context context) {
         return boolWithModuleFallback(context, KEY_ANTI_REVOKE, false);
+    }
+
+    /** Debug features are opt-in and off by default. */
+    static boolean debugModeEnabled(Context context) {
+        Boolean prop = DebugConfig.readDebugProp();
+        if (prop != null) {
+            return prop;
+        }
+        return boolModuleFirst(context, KEY_DEBUG_MODE, false);
+    }
+
+    static boolean debugXlogLogcat(Context context) {
+        Boolean prop = DebugConfig.readDebugProp();
+        if (prop != null) {
+            return prop;
+        }
+        return boolModuleFirst(context, KEY_DEBUG_XLOG, false);
+    }
+
+    static boolean debugVerboseEnabled(Context context) {
+        return boolModuleFirst(context, KEY_DEBUG_VERBOSE, false);
+    }
+
+    static boolean debugIncludeTextEnabled(Context context) {
+        return boolModuleFirst(context, KEY_DEBUG_INCLUDE_TEXT, false);
+    }
+
+    /**
+     * Debug switches are edited in the module App and must win over a stale
+     * copy in WeChat's own prefs. Otherwise a WeChat cold start can force xlog
+     * on in keep_setupXLog and then immediately turn it off again because the
+     * last broadcast never reached the stopped process.
+     */
+    private static boolean boolModuleFirst(Context context, String key, boolean fallback) {
+        try {
+            de.robv.android.xposed.XSharedPreferences module =
+                    new de.robv.android.xposed.XSharedPreferences(
+                            "io.github.yingxingyswx_design.wechatglass", "settings");
+            module.reload();
+            if (module.contains(key)) {
+                return module.getBoolean(key, fallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (context == null) {
+            return fallback;
+        }
+        return context.getSharedPreferences(PREFS, 0).getBoolean(key, fallback);
+    }
+
+    /**
+     * Read at XLogSetup time, possibly before WeChat's Application context
+     * exists. Reads the module App's own prefs through XSharedPreferences.
+     */
+    static boolean debugXlogStartupEnabled() {
+        Boolean prop = DebugConfig.readDebugProp();
+        if (prop != null) {
+            return prop;
+        }
+        if (readModuleBool(KEY_DEBUG_MODE, false)
+                && readModuleBool(KEY_DEBUG_XLOG, false)) {
+            return true;
+        }
+        return readWechatPrefsBool(KEY_DEBUG_MODE)
+                && readWechatPrefsBool(KEY_DEBUG_XLOG);
+    }
+
+    /**
+     * Reads the prefs file that the module's own receiver maintains inside
+     * WeChat's data directory. This runs before WeChat's Application context
+     * is always available (xlog setup), so it cannot use SharedPreferences.
+     */
+    private static boolean readWechatPrefsBool(String key) {
+        FileInputStream input = null;
+        try {
+            int user = android.os.Process.myUid() / 100000;
+            File file = new File("/data/user/" + user
+                    + "/com.tencent.mm/shared_prefs/wechatglass.xml");
+            if (!file.exists()) {
+                file = new File("/data/data/com.tencent.mm/shared_prefs/wechatglass.xml");
+            }
+            if (!file.exists() || file.length() <= 0 || file.length() > 1024 * 1024) {
+                return false;
+            }
+            input = new FileInputStream(file);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                out.write(buffer, 0, read);
+            }
+            String xml = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            Matcher matcher = Pattern.compile(
+                    "<boolean\\s+name=\\\"" + Pattern.quote(key)
+                            + "\\\"\\s+value=\\\"(true|false)\\\"").matcher(xml);
+            return matcher.find() && "true".equals(matcher.group(1));
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (input != null) {
+                try {
+                    input.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean readModuleBool(String key, boolean fallback) {
+        try {
+            de.robv.android.xposed.XSharedPreferences module =
+                    new de.robv.android.xposed.XSharedPreferences(
+                            "io.github.yingxingyswx_design.wechatglass", "settings");
+            module.reload();
+            if (module.contains(key)) {
+                return module.getBoolean(key, fallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
     }
 
     /** Message bubble tail: off by default (plain rounded rectangle). */

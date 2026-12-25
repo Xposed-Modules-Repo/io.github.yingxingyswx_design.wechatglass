@@ -9,6 +9,10 @@
     <queries>
         <package android:name="io.github.liuran001.mmliquidglass" />
         <package android:name="org.lsposed.manager" />
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mobileqq" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="com.google.android.gm" />
     </queries>
 
     <application
@@ -29,6 +33,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="com.wechatglass.DebugActivity"
+            android:exported="false"
+            android:label="调试功能" />
+
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
@@ -46,5 +55,15 @@
             android:name="com.wechatglass.ConfigProvider"
             android:authorities="io.github.yingxingyswx_design.wechatglass.config"
             android:exported="true" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

@@ -1,3 +1,18 @@
+# 微信NewUI v1.4.5
+
+- versionCode：`145`
+- versionName：`1.4.5.release`
+- Release tag：`v1.4.5`（个人原仓 / 个人镜像）；`145-1.4.5.release`（Xposed 模块仓）
+- 更新属性：**可跳过更新**
+- APK：`wechat-glass-1.4.5.apk`
+- 源码：`wechat-glass-1.4.5-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+- 发布形态：**正式版**
+
+## 1.4.5 变更
+
+- 增加了日志采集功能，更方便与开发者沟通与修复bug
+
 # 微信NewUI v1.4.4
 
 - versionCode：`144`

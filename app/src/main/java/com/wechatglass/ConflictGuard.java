@@ -22,10 +22,13 @@ final class ConflictGuard {
     private static final String QQ = "com.tencent.mobileqq";
 
     private static final String[] LSPCTL_PATHS = {
+            "/data/adb/ksu/bin/lspctl",
             "/data/adb/modules/zygisk_lsposed/lspctl",
             "/data/adb/modules/riru_lsposed/lspctl",
             "/data/adb/modules/lsposed/lspctl",
-            "/data/adb/lspd/lspctl"
+            "/data/adb/lspd/lspctl",
+            "/data/adb/bin/lspctl",
+            "/data/adb/magisk/lspctl"
     };
 
     static final class Status {
@@ -165,26 +168,39 @@ final class ConflictGuard {
         }
     }
 
-    private static String findLspctl() {
+    /**
+     * Finds an lspctl that can actually run developer commands. Some setups
+     * ship a LSPosed module lspctl that refuses non-ADB callers; KernelSU's
+     * /data/adb/ksu/bin/lspctl is the working one there, so test candidates.
+     */
+    static String findLspctl() {
         StringBuilder script = new StringBuilder("for p in");
         for (String p : LSPCTL_PATHS) {
             script.append(' ').append(p);
         }
-        script.append("; do if [ -x \"$p\" ]; then echo \"$p\"; break; fi; done");
+        script.append("; do if [ -x \"$p\" ]; then echo \"$p\"; fi; done");
         String out = su(script.toString());
         if (out == null) {
             return null;
         }
         for (String line : out.split("\n")) {
-            String t = line.trim();
-            if (t.startsWith("/data/adb/")) {
-                return t;
+            String path = line.trim();
+            if (!path.startsWith("/data/adb/")) {
+                continue;
+            }
+            String modules = su(path + " module list");
+            if (modules == null
+                    || modules.contains("developer commands are only allowed")) {
+                continue;
+            }
+            if (modules.contains("enabled") || modules.contains("disabled")) {
+                return path;
             }
         }
         return null;
     }
 
-    private static String su(String command) {
+    static String su(String command) {
         Process process = null;
         try {
             process = Runtime.getRuntime().exec(new String[]{"su", "-c", command});

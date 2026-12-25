@@ -72,7 +72,7 @@ final class AboutPageView extends ScrollView {
         intro.addView(desc);
 
         TextView warning = new TextView(activity);
-        warning.setText("本模块造成的任何后果，本模块开发者概不负责。\n非液态玻璃选项需要微信运行时动态注入！");
+        warning.setText("本模块造成的任何后果，本模块开发者概不负责。\n部分选项需要重启微信");
         warning.setTextSize(14f);
         warning.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         warning.setLineSpacing(0, 1.2f);
@@ -116,6 +116,12 @@ final class AboutPageView extends ScrollView {
         styleRow.addView(styleSwitch);
         styleCard.addView(styleRow, new LinearLayout.LayoutParams(-1, -2));
         root.addView(styleCard, new LinearLayout.LayoutParams(-1, -2));
+
+        root.addView(section("调试"));
+        LinearLayout debugCard = card();
+        addLinkRow(debugCard, "调试功能", "复现bug，将日志交给开发者更容易修复",
+                () -> activity.startActivity(new Intent(activity, DebugActivity.class)));
+        root.addView(debugCard, new LinearLayout.LayoutParams(-1, -2));
 
         root.addView(section("更新"));
         LinearLayout updateCard = card();

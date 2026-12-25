@@ -60,6 +60,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         hookHomeBottomTab(cl);
         if (WECHAT.equals(processName)) {
             scheduleConfigReceiver();
+            DebugXlog.install(cl);
             AntiRevokeHook.install(cl);
             com.wechatglass.liquidtab.LiquidTabHook.install(cl);
         }
@@ -85,13 +86,28 @@ public class HookEntry implements IXposedHookLoadPackage {
                                 .getMethod("currentApplication").invoke(null);
                         if (application instanceof Context) {
                             final Context context = (Context) application;
-                            new android.os.Handler(android.os.Looper.getMainLooper())
-                                    .post(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            HookConfig.installReceiver(context);
-                                        }
-                                    });
+                            final android.os.Handler main =
+                                    new android.os.Handler(android.os.Looper.getMainLooper());
+                            main.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    HookConfig.installReceiver(context);
+                                }
+                            });
+                            // The xlog native library may still be initializing
+                            // at this point. The startup hook already forces the
+                            // full-console path; these retries cover the window
+                            // where Tinker replaced the classloader too late for
+                            // that hook.
+                            for (long delay : new long[]{1500L, 3000L, 6000L, 10000L}) {
+                                main.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        DebugXlog.applyRuntime(context);
+                                        HookConfig.sendState(context);
+                                    }
+                                }, delay);
+                            }
                             return;
                         }
                         Thread.sleep(100L);
@@ -118,25 +134,27 @@ public class HookEntry implements IXposedHookLoadPackage {
                 ClassLoader installedFor = initial;
                 long deadline = android.os.SystemClock.uptimeMillis() + 60000L;
                 while (android.os.SystemClock.uptimeMillis() < deadline) {
+                    ClassLoader active = activeAppClassLoader();
+                    if (active != null && active != installedFor) {
+                        try {
+                            Class<?> probe = Class.forName(LAUNCHER_UI, false, active);
+                            if (probe != null) {
+                                installAllHooks(active, currentProcessName());
+                                installedFor = active;
+                                XposedBridge.log("WeChatGlass hooks reinstalled on "
+                                        + "Tinker classloader " + active.getClass().getName());
+                            }
+                        } catch (Throwable throwable) {
+                            XposedBridge.log("WeChatGlass Tinker rehook failed: " + throwable);
+                        }
+                    }
                     try {
-                        Thread.sleep(200L);
+                        // Tinker can replace the classloader right before xlog
+                        // setup; poll tightly for the first moments so the
+                        // debug xlog hook is not installed too late.
+                        Thread.sleep(20L);
                     } catch (InterruptedException ignored) {
                         return;
-                    }
-                    ClassLoader active = activeAppClassLoader();
-                    if (active == null || active == installedFor) {
-                        continue;
-                    }
-                    try {
-                        Class<?> probe = Class.forName(LAUNCHER_UI, false, active);
-                        if (probe != null) {
-                            installAllHooks(active, currentProcessName());
-                            installedFor = active;
-                            XposedBridge.log("WeChatGlass hooks reinstalled on Tinker classloader "
-                                    + active.getClass().getName());
-                        }
-                    } catch (Throwable throwable) {
-                        XposedBridge.log("WeChatGlass Tinker rehook failed: " + throwable);
                     }
                 }
             }
