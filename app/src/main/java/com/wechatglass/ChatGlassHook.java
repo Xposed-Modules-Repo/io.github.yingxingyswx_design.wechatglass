@@ -503,6 +503,9 @@ final class ChatGlassHook {
 
         if (actionBar != null) {
             setupTopBar();
+            // Messages scroll under the transparent status bar; without the
+            // scrim they collide with the clock and status icons.
+            ensureStatusScrim();
             renderer.addClient(backChip);
             renderer.addClient(titleChip);
             renderer.addClient(menuChip);
@@ -1017,13 +1020,14 @@ final class ChatGlassHook {
 
     private String readConfig(String key) {
         try {
-            Class<?> c = Class.forName("de.robv.android.xposed.XSharedPreferences");
-            Object sp = c.getConstructor(String.class, String.class)
-                    .newInstance("com.wechatglass", "settings");
-            c.getMethod("reload").invoke(sp);
-            Object v = c.getMethod("getString", String.class, String.class)
-                    .invoke(sp, key, null);
-            return (String) v;
+            // Direct reference: Vector renames the Xposed API classes, so a
+            // Class.forName("de.robv...") string always fails there. The
+            // package is the current module id (com.wechatglass was retired).
+            de.robv.android.xposed.XSharedPreferences sp =
+                    new de.robv.android.xposed.XSharedPreferences(
+                            "io.github.yingxingyswx_design.wechatglass", "settings");
+            sp.reload();
+            return sp.getString(key, null);
         } catch (Throwable t) {
             android.util.Log.e("WeChatGlass", "CB xsp read fail " + key, t);
         }
@@ -1210,6 +1214,131 @@ final class ChatGlassHook {
         return best;
     }
 
+    /**
+     * WeChat puts the quote preview in a sibling row directly below the input
+     * row (inside the same vertical container). Find that row structurally so
+     * the input glass can cover the input and the quote as one capsule.
+     */
+    private View findFooterQuoteRow(View inputRow, View footer) {
+        if (inputRow == null || footer == null) {
+            return null;
+        }
+        int[] inputLoc = new int[2];
+        inputRow.getLocationOnScreen(inputLoc);
+        int inputBottom = inputLoc[1] + inputRow.getHeight();
+        View child = inputRow;
+        View parent = child.getParent() instanceof View
+                ? (View) child.getParent() : null;
+        int guard = 0;
+        while (parent != null && guard++ < 8) {
+            if (parent instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) parent;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View sibling = group.getChildAt(i);
+                    if (sibling == child || sibling == inputRow
+                            || sibling.getVisibility() != View.VISIBLE
+                            || sibling.getAlpha() <= 0f
+                            || sibling.getWidth() <= 0 || sibling.getHeight() <= 0) {
+                        continue;
+                    }
+                    int[] loc = new int[2];
+                    sibling.getLocationOnScreen(loc);
+                    if (loc[1] < inputBottom - Ui.dp(activity, 4f)) {
+                        continue;
+                    }
+                    if (sibling.getWidth() < sibling.getResources()
+                            .getDisplayMetrics().widthPixels * 0.5f) {
+                        continue;
+                    }
+                    if (sibling.getHeight() > Ui.dp(activity, 160f)) {
+                        continue;
+                    }
+                    boolean known = footerQuoteRows.containsKey(sibling);
+                    if (!known) {
+                        if (sibling.getBackground() == null) {
+                            continue;
+                        }
+                        if (!containsVisibleText(sibling, 0)) {
+                            continue;
+                        }
+                        footerQuoteRows.put(sibling, Boolean.TRUE);
+                    }
+                    return sibling;
+                }
+            }
+            if (parent == footer) {
+                break;
+            }
+            child = parent;
+            parent = parent.getParent() instanceof View
+                    ? (View) parent.getParent() : null;
+        }
+        return null;
+    }
+
+    private static View lowestCommonAncestor(View first, View second) {
+        if (first == null || second == null) {
+            return null;
+        }
+        java.util.HashSet<View> ancestors = new java.util.HashSet<>();
+        View current = first;
+        while (current != null) {
+            ancestors.add(current);
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        current = second;
+        while (current != null) {
+            if (ancestors.contains(current)) {
+                return current;
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        return null;
+    }
+
+    private static boolean containsVisibleText(View view, int depth) {
+        if (view == null || depth > 18 || view.getVisibility() != View.VISIBLE
+                || view.getAlpha() <= 0f) {
+            return false;
+        }
+        if (view instanceof android.widget.TextView) {
+            CharSequence text = ((android.widget.TextView) view).getText();
+            if (text != null && text.length() > 0) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (containsVisibleText(group.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void clearFooterQuoteBackgrounds(View view, int depth) {
+        if (view == null || depth > 12) {
+            return;
+        }
+        if (view instanceof android.widget.ImageView
+                && ((android.widget.ImageView) view).getDrawable() != null) {
+            return;
+        }
+        if (view.getBackground() != null) {
+            view.setBackground(null);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearFooterQuoteBackgrounds(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
     private android.widget.ImageView wallpaperLayer;
     private View wallpaperTarget;
 
@@ -1229,7 +1358,8 @@ final class ChatGlassHook {
     private void ensureFooterLiquid() {
         if (decor == null || activity == null) return;
         if (!HookConfig.glassEnabled(activity)) return;
-        View bar = inputRow != null ? inputRow : findInputRow();
+        View bar = footerGlassAnchor != null
+                ? footerGlassAnchor : (inputRow != null ? inputRow : findInputRow());
         if (!footerProbeLogged) {
             footerProbeLogged = true;
             android.util.Log.i("WeChatGlass", "CB footer probe footer=" + footer
@@ -1375,6 +1505,15 @@ final class ChatGlassHook {
     private boolean panelWasOpen;
     /** The input row carrying GlassFooterDrawable; its corners follow the panel. */
     private View inputRow;
+    /**
+     * The view carrying the footer glass. Normally the input row; while a
+     * quote preview is visible this is the common container of the input row
+     * and the quote row, so one glass capsule wraps both.
+     */
+    private View footerGlassAnchor;
+    /** Native quote-preview rows already folded into the input glass. */
+    private final WeakHashMap<View, Boolean> footerQuoteRows = new WeakHashMap<>();
+    private boolean footerQuoteLogged;
     private float inputCapsuleRadius = -1f;
     private long lastTreeDump;
 
@@ -1519,10 +1658,38 @@ final class ChatGlassHook {
             cur = cur.getParent() instanceof View ? (View) cur.getParent() : null;
         }
         if (bar == null || bar.getHeight() > Ui.dp(activity, 80f)) { android.util.Log.i("WeChatGlass", "footer glass skip bad h=" + (bar == null ? -1 : bar.getHeight())); decor.postDelayed(new Runnable() { @Override public void run() { ensureFooterGlass(); } }, 800L); return; }
+        View quoteRow = findFooterQuoteRow(bar, footer);
+        View anchor = bar;
+        if (quoteRow != null) {
+            View lca = lowestCommonAncestor(bar, quoteRow);
+            if (lca != null && lca != footer && lca != bar
+                    && lca.getWidth() > 0 && lca.getHeight() > 0
+                    && lca.getHeight() <= bar.getHeight() + quoteRow.getHeight()
+                            + Ui.dp(activity, 64f)) {
+                anchor = lca;
+            }
+        }
+        if (!footerQuoteLogged) {
+            footerQuoteLogged = true;
+            if (quoteRow != null) {
+                android.util.Log.i("WeChatGlass", "footer quote row "
+                        + quoteRow.getClass().getName() + " "
+                        + quoteRow.getWidth() + "x" + quoteRow.getHeight()
+                        + " bg=" + (quoteRow.getBackground() == null ? "null"
+                        : quoteRow.getBackground().getClass().getName())
+                        + " anchor=" + anchor.getClass().getSimpleName()
+                        + " h=" + anchor.getHeight()
+                        + (anchor == bar ? " (not merged)" : " (merged)"));
+            }
+        }
         renderer.addSkipTarget(bar);
+        renderer.addSkipTarget(anchor);
+        if (anchor != bar && quoteRow != null) {
+            renderer.addSkipTarget(quoteRow);
+        }
         renderer.addSkipTarget(footer);
         StringBuilder diag = new StringBuilder("anchor diag");
-        View pv = bar;
+        View pv = anchor;
         for (int k = 0; k < 4 && pv != null; k++) {
             int[] pl = new int[2];
             pv.getLocationOnScreen(pl);
@@ -1539,17 +1706,32 @@ final class ChatGlassHook {
         // left the input glass without (or with a stale) wallpaper.
         ViewGroup backdrop = chatContentGroup != null
                 ? chatContentGroup : (ViewGroup) rv;
-        if (!(bar.getBackground() instanceof GlassFooterDrawable)) {
-            bar.setBackground(new GlassFooterDrawable(bar, bar, backdrop));
+        if (footerGlassAnchor != null && footerGlassAnchor != anchor
+                && footerGlassAnchor.getBackground() instanceof GlassFooterDrawable) {
+            footerGlassAnchor.setBackground(null);
+        }
+        if (anchor != bar) {
+            if (bar.getBackground() != null) {
+                bar.setBackground(null);
+            }
+            if (quoteRow != null) {
+                clearFooterQuoteBackgrounds(quoteRow, 0);
+            }
+        }
+        if (!(anchor.getBackground() instanceof GlassFooterDrawable)) {
+            anchor.setBackground(new GlassFooterDrawable(anchor, anchor, backdrop));
             android.util.Log.i("WeChatGlass", "CL footer apply on "
-                    + bar.getClass().getSimpleName() + " h=" + bar.getHeight());
+                    + anchor.getClass().getSimpleName() + " h=" + anchor.getHeight());
             makeTranslucent(bar, 204);
         } else {
-            ((GlassFooterDrawable) bar.getBackground()).setBackdrop(backdrop);
+            ((GlassFooterDrawable) anchor.getBackground()).setBackdrop(backdrop);
         }
         inputRow = bar;
+        footerGlassAnchor = anchor;
         footerGlassSet = true;
-        android.util.Log.i("WeChatGlass", "footer glass set on " + bar.getClass().getSimpleName());
+        android.util.Log.i("WeChatGlass", "footer glass set on "
+                + anchor.getClass().getSimpleName()
+                + (anchor != bar ? " (input+quote)" : ""));
     }
 
     private static void makeTranslucent(View view, int alpha) {
@@ -1754,9 +1936,6 @@ final class ChatGlassHook {
             }
             android.util.Log.i("WeChatGlass", sb.toString());
         }
-        // Status scrim disabled: it painted a white gradient over the status
-        // bar and read as a duplicate top bar in screenshots.
-        // ensureStatusScrim();
         syncTopBarOffset();
         // WeChat's own bottom inset shrinks the chat container by the nav-bar
         // height. Stretch it back once per window size, not on every tick:
@@ -1908,13 +2087,14 @@ final class ChatGlassHook {
         }
         // The input row stays a full capsule even while a panel is open: the
         // panel is a separate card now, not the bottom half of this one.
-        if (inputRow != null && inputRow.getBackground() instanceof GlassFooterDrawable) {
+        if (footerGlassAnchor != null
+                && footerGlassAnchor.getBackground() instanceof GlassFooterDrawable) {
             // Single line: exact capsule (half of the single-line height).
             // Multi-line: keep that same corner radius, so the taller bar is a
             // rounded rectangle with the capsule's rounding.
-            float r = inputCapsuleRadius > 0f
-                    ? inputCapsuleRadius : inputRow.getHeight() / 2f;
-            ((GlassFooterDrawable) inputRow.getBackground()).setRadii(r, r);
+            float r = inputCapsuleRadius > 0f ? inputCapsuleRadius
+                    : (inputRow == null ? 0f : inputRow.getHeight() / 2f);
+            ((GlassFooterDrawable) footerGlassAnchor.getBackground()).setRadii(r, r);
         }
         if (footerLiquid != null) {
             float r = inputCapsuleRadius > 0f ? inputCapsuleRadius
@@ -2909,28 +3089,22 @@ final class ChatGlassHook {
         scrim.setBackground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                 night
-                        ? new int[]{0xFF000000, 0xD9000000, 0x00000000}
-                        : new int[]{0xFFFFFFFF, 0xD9FFFFFF, 0x00FFFFFF}));
+                        ? new int[]{0xFF000000, 0xF2000000, 0x00000000}
+                        : new int[]{0xFFFFFFFF, 0xF2FFFFFF, 0x00FFFFFF}));
         int status = Ui.statusBarHeight(decor);
+        // Covers only the status bar (plus a short fade), drawn as the top
+        // child of the window: inside the ActionBar it sat under rows that
+        // draw outside their bounds (unclipped media, animated stickers), so
+        // messages still showed through behind the clock.
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                status * 2 + Ui.dp(activity, 8f), Gravity.TOP);
-        // Draw inside the floating top bar, shifted up to cover the status bar,
-        // so it stays above chat content and below the chips.
-        lp.topMargin = -status;
-        ViewGroup parent = null;
-        if (actionBar instanceof ViewGroup) {
-            parent = (ViewGroup) actionBar;
-            parent.setClipChildren(false);
-            if (parent.getParent() instanceof ViewGroup) {
-                ((ViewGroup) parent.getParent()).setClipChildren(false);
-            }
-        }
-        if (parent != null) {
-            parent.addView(scrim, 0, lp);
-        } else if (contentFrame != null) {
-            contentFrame.addView(scrim, lp);
-        } else if (decor instanceof ViewGroup) {
+                status + Ui.dp(activity, 6f), Gravity.TOP);
+        // WeChat's SwipeBackLayout is raised in Z, which draws the whole chat
+        // above any later sibling; lift the scrim above it (no outline, so no
+        // shadow is cast).
+        scrim.setOutlineProvider(null);
+        scrim.setTranslationZ(Ui.dp(activity, 64f));
+        if (decor instanceof ViewGroup) {
             ((ViewGroup) decor).addView(scrim, lp);
         } else {
             return;
@@ -2963,6 +3137,9 @@ final class ChatGlassHook {
         removeFromParent(footerLiquid);
         footerLiquid = null;
         footerLiquidBackdrop = null;
+        footerGlassAnchor = null;
+        footerQuoteRows.clear();
+        footerQuoteLogged = false;
         if (list != null && listBaseSaved) {
             list.setPadding(listBaseLeft, listBaseTop, listBaseRight, listBaseBottom);
         }

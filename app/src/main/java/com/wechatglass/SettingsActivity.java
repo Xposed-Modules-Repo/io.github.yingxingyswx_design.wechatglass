@@ -1537,31 +1537,21 @@ public class SettingsActivity extends ComponentActivity {
                 && getSharedPreferences(PREFS, 0).getBoolean(KEY_PREREQ_SKIP, false)) {
             prerequisitesBypassed = true;
         }
-        if (prerequisitesBypassed) {
-            dismissPrerequisiteDialog();
-            if (statusScopeValue != null) {
-                setStatusValue(statusScopeValue, "已跳过检测", true);
-            }
-            return;
-        }
         if (prerequisiteChecking) {
             return;
         }
         prerequisiteChecking = true;
+        final android.content.Context app = getApplicationContext();
         new Thread(new Runnable() {
             @Override
             public void run() {
                 final PrerequisiteGuard.Status status =
-                        PrerequisiteGuard.check(stateReceived);
+                        PrerequisiteGuard.check(app, stateReceived);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         prerequisiteChecking = false;
                         if (isFinishing() || isDestroyed()) {
-                            return;
-                        }
-                        if (prerequisitesBypassed) {
-                            dismissPrerequisiteDialog();
                             return;
                         }
                         // The STATE broadcast may have arrived while the root
@@ -1575,12 +1565,19 @@ public class SettingsActivity extends ComponentActivity {
                             setStatusValue(statusScopeValue,
                                     PrerequisiteGuard.summary(status), status.ok());
                         }
-                        prerequisitesSatisfied = status.ok();
-                        if (status.ok()) {
-                            dismissPrerequisiteDialog();
-                            return;
+                        if (statusInjectValue != null) {
+                            if (status.injected || stateReceived) {
+                                setStatusValue(statusInjectValue, "已注入微信", true);
+                            } else if (status.scope) {
+                                setStatusValue(statusInjectValue, "等待微信启动", true);
+                            } else {
+                                setStatusValue(statusInjectValue, "未检测到注入", false);
+                            }
                         }
-                        showPrerequisiteDialog(status);
+                        prerequisitesSatisfied = status.ok();
+                        // Detection is informational only: never block the App
+                        // with a prerequisite dialog.
+                        dismissPrerequisiteDialog();
                     }
                 });
             }
@@ -1613,9 +1610,7 @@ public class SettingsActivity extends ComponentActivity {
                 getSharedPreferences(PREFS, 0).edit()
                         .putBoolean(KEY_PREREQ_SKIP, true).commit();
                 dismissPrerequisiteDialog();
-                if (statusScopeValue != null) {
-                    setStatusValue(statusScopeValue, "已跳过检测", true);
-                }
+                ensurePrerequisites();
             }
         };
         android.app.Dialog dialog;

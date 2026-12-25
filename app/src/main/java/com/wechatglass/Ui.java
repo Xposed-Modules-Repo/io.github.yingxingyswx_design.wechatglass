@@ -2,6 +2,7 @@ package com.wechatglass;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
@@ -120,6 +121,38 @@ final class Ui {
             Field field = type.getDeclaredField(name);
             field.setAccessible(true);
             field.set(target, null);
+        } catch (Throwable ignored) {
+            // Field is absent on this AppCompat version.
+        }
+    }
+
+    /**
+     * Undo {@link #clearActionBarBackground}. AppCompat's ActionBarContainer
+     * keeps its own background fields, so restoring only setBackground() would
+     * still draw nothing on the native 通讯录 / 发现 pages.
+     */
+    static void restoreActionBarBackground(View view, Drawable background, float elevation) {
+        if (view == null) {
+            return;
+        }
+        view.setBackground(background);
+        if (Build.VERSION.SDK_INT >= 21) {
+            view.setElevation(elevation);
+        }
+        Class<?> type = view.getClass();
+        while (type != null) {
+            setField(view, type, "mBackground", background);
+            setField(view, type, "mSplitBackground", null);
+            type = type.getSuperclass();
+        }
+        view.invalidate();
+    }
+
+    private static void setField(View target, Class<?> type, String name, Object value) {
+        try {
+            Field field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(target, value);
         } catch (Throwable ignored) {
             // Field is absent on this AppCompat version.
         }

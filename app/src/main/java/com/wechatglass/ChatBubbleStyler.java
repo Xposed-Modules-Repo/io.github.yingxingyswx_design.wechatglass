@@ -19,6 +19,7 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.WeakHashMap;
@@ -465,6 +466,7 @@ final class ChatBubbleStyler {
         messageTimeSwitchCheckedAt = 0L;
         TIME_DIAGNOSTICS.clear();
         APPLIED.clear();
+        QUOTE_RECORDS.clear();
         ROUNDED_STICKERS.clear();
         STICKER_OUTLINES.clear();
         MEDIA_WATCHERS.clear();
@@ -518,6 +520,10 @@ final class ChatBubbleStyler {
             restoreAvatar(avatar);
         }
         View target = findBubbleTarget(item, item, avatar, context, null, 0);
+        QuoteRecord quote = quoteForItem(item, avatar, context);
+        if (quote != null && styleQuoteBubble(quote, item, avatar, context)) {
+            return;
+        }
         if (target == null || target.getWidth() <= 0 || target.getHeight() <= 0
                 || target.getVisibility() != View.VISIBLE) {
             View media = findMediaBubbleContainer(item, avatar, context);
@@ -621,6 +627,8 @@ final class ChatBubbleStyler {
             }
             cur = cur.getParent() instanceof View ? (View) cur.getParent() : null;
         }
+        clearDescendantBubbleBackgrounds(bubble, avatar, false, 0);
+        clearAncestorBubbleBackgrounds(bubble, item, avatar);
 
         float radius = M3Theme.dpF(context, M3Shape.LARGE_INCREASED);
         float tail = M3Theme.dpF(context, 7f);
@@ -2149,6 +2157,7 @@ final class ChatBubbleStyler {
         shape.setAnchor(card);
         shape.setGlass(bubbleGlass, bubbleGlassTint);
         shape.setGlassTintColor(bubbleGlassTintColor);
+        clearAncestorBubbleBackgrounds(card, item, avatar);
         BubbleDrawable previous = APPLIED.get(card);
         boolean alreadyApplied = previous != null && card.getBackground() == previous
                 && previous.matches(color, radius, tail, outgoing, bubbleTail)
@@ -2433,6 +2442,291 @@ final class ChatBubbleStyler {
         }
     }
 
+    // ---------------------------------------------------------------------
+    // Quote messages: the reply text and the quoted card are separate native
+    // bubbles in WeChat's layout.  Style their lowest common ancestor as the
+    // single outer bubble and flatten every native background underneath it.
+    // ---------------------------------------------------------------------
+
+    private static QuoteRecord quoteForItem(View item, View avatar, Context context) {
+        if (item == null || avatar == null) {
+            return null;
+        }
+        QuoteRecord record = QUOTE_RECORDS.get(item);
+        if (isQuoteRecordValid(record, item)) {
+            return record;
+        }
+        QUOTE_RECORDS.remove(item);
+        View main = findMainNeatText(item, avatar);
+        if (main == null) {
+            return null;
+        }
+        View quote = findQuoteCard(item, main, avatar, context, 0);
+        if (quote == null) {
+            return null;
+        }
+        View outer = lowestCommonAncestor(main, quote);
+        if (outer == null || outer == item || outer == avatar
+                || isDescendantOf(avatar, outer)) {
+            return null;
+        }
+        if (countVisibleTextObjects(outer, main, 0) < 2
+                || countVisibleContentImages(outer, avatar, 0) > 2) {
+            return null;
+        }
+        record = new QuoteRecord(outer, main, quote);
+        QUOTE_RECORDS.put(item, record);
+        return record;
+    }
+
+    private static boolean isQuoteRecordValid(QuoteRecord record, View item) {
+        if (record == null || item == null || record.outer == null
+                || record.mainText == null || record.quoteCard == null) {
+            return false;
+        }
+        View outer = record.outer;
+        return isDescendantOf(outer, item)
+                && outer.getVisibility() == View.VISIBLE
+                && outer.getAlpha() > 0f
+                && isDescendantOf(record.mainText, outer)
+                && isDescendantOf(record.quoteCard, outer)
+                && countVisibleTextObjects(record.quoteCard, record.mainText, 0) > 0;
+    }
+
+    private static View findMainNeatText(View root, View avatar) {
+        View[] best = new View[1];
+        int[] bestScore = new int[1];
+        findMainNeatText(root, avatar, best, bestScore, 0);
+        return best[0];
+    }
+
+    private static void findMainNeatText(View view, View avatar, View[] best,
+                                         int[] bestScore, int depth) {
+        if (view == null || view == avatar || isDescendantOf(view, avatar)
+                || depth > 18 || view.getVisibility() != View.VISIBLE
+                || view.getAlpha() <= 0f) {
+            return;
+        }
+        String name = view.getClass().getName();
+        if ((name.contains("MMNeat7extView") || name.contains("NeatTextView"))
+                && view.getWidth() > 0 && view.getHeight() > 0) {
+            int score = view.getWidth() * view.getHeight();
+            if (view.getBackground() != null) {
+                score *= 2;
+            }
+            if (score > bestScore[0]) {
+                best[0] = view;
+                bestScore[0] = score;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                findMainNeatText(group.getChildAt(i), avatar, best, bestScore, depth + 1);
+            }
+        }
+    }
+
+    /**
+     * Finds a nested backgrounded card that holds the quoted preview.  It has
+     * to be a ViewGroup; this deliberately skips standalone backgrounded
+     * TextViews (WeChat uses one for small tail labels on normal messages).
+     */
+    private static View findQuoteCard(View view, View mainText, View avatar,
+                                      Context context, int depth) {
+        if (view == null || view == mainText || view == avatar
+                || isDescendantOf(view, avatar) || isDescendantOf(view, mainText)
+                || depth > 18 || view.getVisibility() != View.VISIBLE
+                || view.getAlpha() <= 0f) {
+            return null;
+        }
+        if (!isDescendantOf(mainText, view)
+                && view instanceof ViewGroup
+                && view.getBackground() != null
+                && view.getWidth() >= M3Theme.dp(context, 24f)
+                && view.getHeight() >= M3Theme.dp(context, 16f)
+                && countVisibleTextObjects(view, mainText, 0) >= 1) {
+            return view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findQuoteCard(group.getChildAt(i), mainText, avatar,
+                        context, depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static View lowestCommonAncestor(View first, View second) {
+        if (first == null || second == null) {
+            return null;
+        }
+        HashSet<View> ancestors = new HashSet<>();
+        View current = first;
+        while (current != null) {
+            ancestors.add(current);
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        current = second;
+        while (current != null) {
+            if (ancestors.contains(current)) {
+                return current;
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        return null;
+    }
+
+    private static boolean styleQuoteBubble(QuoteRecord record, View item,
+                                            View avatar, Context context) {
+        if (record == null || record.outer == null) {
+            return false;
+        }
+        View outer = record.outer;
+        if (outer.getVisibility() != View.VISIBLE || outer.getAlpha() <= 0f
+                || outer.getWidth() <= 0 || outer.getHeight() <= 0) {
+            return false;
+        }
+        int screen = context.getResources().getDisplayMetrics().widthPixels;
+        boolean outgoing = avatar != null ? isOutgoingByAvatar(avatar, screen)
+                : outer.getLeft() > screen - outer.getRight();
+        clearDescendantBubbleBackgrounds(outer, avatar, true, 0);
+        clearAncestorBubbleBackgrounds(outer, item, avatar);
+        int color = bubbleColorValue;
+        float radius = M3Theme.dpF(context, M3Shape.LARGE_INCREASED);
+        float tail = M3Theme.dpF(context, 7f);
+        BubbleDrawable shape = new BubbleDrawable(color, radius, tail, outgoing,
+                bubbleTail);
+        shape.setAnchor(outer);
+        shape.setGlass(bubbleGlass, bubbleGlassTint);
+        shape.setGlassTintColor(bubbleGlassTintColor);
+        BubbleDrawable previous = APPLIED.get(outer);
+        boolean already = previous != null && outer.getBackground() == previous
+                && previous.matches(color, radius, tail, outgoing, bubbleTail)
+                && previous.glassMode() == bubbleGlass
+                && previous.tintMode() == bubbleGlassTint
+                && previous.glassTintColor() == bubbleGlassTintColor;
+        if (!already) {
+            remember(outer);
+            outer.setBackground(shape);
+            if (bubbleGlass) {
+                ensureGlassLoop(outer);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                outer.setBackgroundTintList(null);
+            }
+            shape.setBounds(0, 0, outer.getWidth(), outer.getHeight());
+            outer.invalidate();
+            APPLIED.put(outer, shape);
+            outer.setPadding(M3Theme.dp(context, 14f), M3Theme.dp(context, 10f),
+                    M3Theme.dp(context, 14f), M3Theme.dp(context, 10f));
+            outer.requestLayout();
+            if (outer.getParent() instanceof ViewGroup) {
+                ViewGroup parent = (ViewGroup) outer.getParent();
+                remember(parent);
+                parent.setClipChildren(false);
+            }
+            if (outer instanceof ViewGroup) {
+                remember(outer);
+                ((ViewGroup) outer).setClipChildren(false);
+            }
+        }
+        applyBubbleTextColors(outer, avatar, 0);
+        logAppliedSurface("quote", outer);
+        updateMessageTime(item, outer, avatar, context);
+        return true;
+    }
+
+    private static void clearDescendantBubbleBackgrounds(View root, View avatar,
+                                                         boolean includeImages,
+                                                         int depth) {
+        if (!(root instanceof ViewGroup) || depth > 18) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) root;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            clearDescendantBubbleBackground(group.getChildAt(i), avatar,
+                    includeImages, depth + 1);
+        }
+    }
+
+    private static void clearDescendantBubbleBackground(View view, View avatar,
+                                                        boolean includeImages,
+                                                        int depth) {
+        if (view == null || view == avatar || isDescendantOf(view, avatar)
+                || depth > 18) {
+            return;
+        }
+        boolean skip = false;
+        if (view instanceof android.view.SurfaceView
+                || view instanceof android.view.TextureView) {
+            skip = true;
+        } else if (view instanceof android.widget.ImageView) {
+            android.widget.ImageView image = (android.widget.ImageView) view;
+            // Small quote icons may own a background; real content images must
+            // keep theirs.  A no-drawable ImageView is only a decorative layer.
+            skip = !includeImages || image.getDrawable() != null;
+        }
+        if (!skip && view.getBackground() != null) {
+            remember(view);
+            view.setBackground(null);
+        }
+        if (!skip && view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearDescendantBubbleBackground(group.getChildAt(i), avatar,
+                        includeImages, depth + 1);
+            }
+        }
+    }
+
+    private static void clearAncestorBubbleBackgrounds(View bubble, View item,
+                                                       View avatar) {
+        if (bubble == null || item == null || avatar == null) {
+            return;
+        }
+        View current = bubble.getParent() instanceof View
+                ? (View) bubble.getParent() : null;
+        int depth = 0;
+        while (current != null && current != item && depth++ < 18) {
+            if (!isDescendantOf(avatar, current) && current.getBackground() != null) {
+                remember(current);
+                current.setBackground(null);
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+    }
+
+    private static void applyBubbleTextColors(View view, View avatar, int depth) {
+        if (view == null || view == avatar || isDescendantOf(view, avatar)
+                || depth > 18 || view.getVisibility() != View.VISIBLE
+                || view.getAlpha() <= 0f) {
+            return;
+        }
+        String name = view.getClass().getName();
+        if (view instanceof TextView
+                || name.contains("MMNeat7extView") || name.contains("NeatTextView")) {
+            remember(view);
+            try {
+                applyMessageTextColor(view);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                applyBubbleTextColors(group.getChildAt(i), avatar, depth + 1);
+            }
+        }
+    }
+
     private static void flattenNestedBubbles(View bubble, View content) {
         if (bubble instanceof ViewGroup) {
             flattenNested(bubble, content, 0);
@@ -2516,6 +2810,7 @@ final class ChatBubbleStyler {
         shape.setGlass(bubbleGlass, bubbleGlassTint);
         shape.setGlassTintColor(bubbleGlassTintColor);
         clearMediaVisualBackgrounds(media, media, avatar, context, 0);
+        clearAncestorBubbleBackgrounds(media, item, avatar);
         // roundStickers re-enables clipToOutline every pass; it clips the grown
         // bubble (and the tail above the media) back to the media's bounds, so it
         // must be cleared here every pass, before the early-return below.
@@ -2587,6 +2882,21 @@ final class ChatBubbleStyler {
     private static final WeakHashMap<View, View> MEDIA_BUBBLE = new WeakHashMap<>();
     /** The ring currently attached to each row (for recycled-row cleanup). */
     private static final WeakHashMap<View, View> ROW_BUBBLE = new WeakHashMap<>();
+    /** Quote rows keep the main text and quoted card inside one outer bubble. */
+    private static final WeakHashMap<View, QuoteRecord> QUOTE_RECORDS =
+            new WeakHashMap<>();
+
+    private static final class QuoteRecord {
+        final View outer;
+        final View mainText;
+        final View quoteCard;
+
+        QuoteRecord(View outer, View mainText, View quoteCard) {
+            this.outer = outer;
+            this.mainText = mainText;
+            this.quoteCard = quoteCard;
+        }
+    }
     /** Our own ring views, so the media scans never mistake them for media. */
     private static final WeakHashMap<View, Boolean> OUR_BUBBLES = new WeakHashMap<>();
 
