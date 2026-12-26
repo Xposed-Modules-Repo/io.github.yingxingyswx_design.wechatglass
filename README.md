@@ -71,6 +71,54 @@
 - 支持通过 Android 文件选择器或「最新日志」选择日志，并发送到 QQ 群、Telegram 群或邮箱。
 - 详细设计见 [docs/调试微信与分析日志技术文档.md](docs/调试微信与分析日志技术文档.md)。
 
+### ADB / PC 调试 CLI
+
+调试功能里有两个**默认关闭**的开关：
+
+- 微信调试页 →「微信调试CLI接口」，需要先开启「启用微信调试模式」；
+- 模块 App 调试页 →「模块CLI调试接口」，需要先开启「启用模块调试」。
+
+CLI 使用导出广播接收器，并要求发送方持有 `android.permission.DUMP`，
+因此只有 `adb shell` / root / 系统可以调用，普通 App 不能调用。命令格式：
+
+```powershell
+adb shell am broadcast --user 0 `
+  -a com.wechatglass.cli.WECHAT `
+  -p io.github.yingxingyswx_design.wechatglass `
+  --es cmd status
+
+adb shell am broadcast --user 0 `
+  -a com.wechatglass.cli.MODULE `
+  -p io.github.yingxingyswx_design.wechatglass `
+  --es cmd status
+```
+
+结果会在 `am broadcast` 的 `Broadcast completed: result=..., data="..."` 中返回，
+同时写入 logcat 标签 `WeChatGlassCLI`。
+
+**微信调试 CLI 命令：**
+
+```text
+status
+ping
+capture [5..100]        # 先强制停止并重新打开微信，再采集微信日志
+capture-now [5..100]    # 不重启微信，直接采集当前日志
+dump                    # 发送界面/对象日志请求；是否包含正文跟随当前设置
+help
+```
+
+**模块 App CLI 命令：**
+
+```text
+status
+ping
+capture [5..100]        # 采集模块 App 自身日志
+verbose on|off          # 切换模块详细日志
+help
+```
+
+`capture` 返回的是将要生成的日志文件路径；采集完成后文件位于公共 Download 目录。
+
 ## 构建
 
 推荐 Gradle（Android Studio 可直接打开本工程）：

@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.yingxingyswx_design.wechatglass"
         minSdk = 24
         targetSdk = 34
-        versionCode = 145
-        versionName = "1.4.5.release"
+        versionCode = 146
+        versionName = "1.4.6"
     }
 
     compileOptions {
@@ -81,7 +81,7 @@ dependencies {
 val copyApk = tasks.register<Copy>("copyApk") {
     from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
     into(rootProject.layout.projectDirectory.dir("out"))
-    rename { "wechat-glass-1.4.5.apk" }
+    rename { "wechat-glass-1.4.6.apk" }
 }
 
 // Every release ships the source archive next to the APK.
@@ -100,7 +100,7 @@ val sourceZip = tasks.register<Zip>("sourceZip") {
         "THIRD_PARTY_NOTICES.md", "LICENSE").forEach { name ->
         from(rootProject.file(name))
     }
-    archiveFileName.set("wechat-glass-1.4.5-source.zip")
+    archiveFileName.set("wechat-glass-1.4.6-source.zip")
     destinationDirectory.set(rootProject.layout.projectDirectory.dir("out"))
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
@@ -135,7 +135,7 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         }
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm").format(Date())
         val appVersion = android.defaultConfig.versionName ?: "unknown"
-        val message = "build: 鑷姩澶囦唤 $appVersion @ $stamp"
+        val message = "build: 自动备份 $appVersion @ $stamp -ipt"
         println("backup -> C:\\git\\wechat_NewUI_kairu   ($message)")
         val process = ProcessBuilder(
             "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",

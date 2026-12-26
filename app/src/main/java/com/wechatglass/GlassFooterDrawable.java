@@ -67,10 +67,11 @@ final class GlassFooterDrawable extends Drawable {
                 + " a=" + anchor.getWidth() + "x" + anchor.getHeight()
                 + " footerAt=" + fdl[0] + "," + fdl[1]);
         int width = anchor.getWidth();
-        int screenH = footer.getResources().getDisplayMetrics().heightPixels;
-        int[] al0 = new int[2];
-        anchor.getLocationOnScreen(al0);
-        int height = Math.min(anchor.getHeight(), Math.max(1, screenH - al0[1]));
+        // The drawable's geometry is the anchor's own geometry. Do not clamp
+        // it to displayMetrics.heightPixels - anchorY: that is the window's
+        // visible bottom, which shrinks during the first IME/edge-to-edge
+        // layout pass and cropped the 125px input glass to 64px.
+        int height = anchor.getHeight();
         if (Build.VERSION.SDK_INT < 31 || backdrop == null || width <= 0 || height <= 0) {
             return;
         }

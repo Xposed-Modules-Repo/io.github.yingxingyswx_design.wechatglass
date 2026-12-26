@@ -3,6 +3,8 @@ package com.wechatglass
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.widget.FrameLayout
 import android.view.ViewGroup
 import androidx.compose.foundation.Image
@@ -207,6 +209,17 @@ private fun MiuixAboutPage(version: String) {
                 }
             }
 
+            item { SmallTitle("加入我们\n纯AI编程也可以") }
+            item {
+                Card(insideMargin = PaddingValues(0.dp)) {
+                    ArrowPreference(
+                        title = "加入开发QQ群",
+                        summary = "群号：$DEV_QQ_GROUP",
+                        onClick = { openQqGroup(context, DEV_QQ_GROUP) },
+                    )
+                }
+            }
+
             item { SmallTitle("主要维护者") }
             item {
                 ContributorCard(
@@ -384,7 +397,33 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
+private fun openQqGroup(context: Context, group: String) {
+    try {
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse(
+                "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=" +
+                    "$group&card_type=group&source=qrcode"
+            )
+        )
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return
+    } catch (_: Throwable) {
+    }
+    try {
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://qm.qq.com/cgi-bin/qm/qr?group_code=$group")
+        )
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    } catch (_: Throwable) {
+    }
+}
+
 private const val ISSUES_URL =
     "https://github.com/Xposed-Modules-Repo/io.github.yingxingyswx_design.wechatglass/issues"
 private const val TELEGRAM_URL = "https://t.me/+FFsi7Ust7Oc4MWQx"
 private const val QQ_GROUP = "2154041285"
+private const val DEV_QQ_GROUP = "1033099951"

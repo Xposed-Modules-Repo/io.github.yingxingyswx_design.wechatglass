@@ -603,10 +603,6 @@ final class TabBarBridge {
                         return chain.proceed();
                     }
                     Object[] args = chain.getArgs().toArray();
-                    if (args.length >= 2 && args[1] instanceof Boolean
-                            && (Boolean) args[1]) {
-                        return chain.proceed(); // already a slide
-                    }
                     if (args.length < 1 || !(args[0] instanceof Integer)) {
                         return chain.proceed();
                     }
@@ -614,6 +610,28 @@ final class TabBarBridge {
                     int current = currentItem(self);
                     if (current < 0) {
                         return chain.proceed(); // a pager we cannot ask
+                    }
+                    // WeChat's return path may call the pager directly without
+                    // going through the bottom-tab setTo(0) hook. Keep the pager
+                    // on the tab we were on while LauncherUI is still paused.
+                    // This must run before the "already smooth" fast path below:
+                    // setCurrentItem(0, true) is still a programmatic return.
+                    int keep = target == 0
+                            ? com.wechatglass.HomeGlassHook.tabToKeepOnProgrammaticPager(0)
+                            : -1;
+                    if (keep > 0) {
+                        sJumpTarget = -1;
+                        LiquidTabLog.log(android.util.Log.INFO,
+                                "pager setCurrentItem(0) kept at " + keep
+                                        + " during return");
+                        if (keep != current) {
+                            setItemSmooth.invoke(self, keep, true);
+                        }
+                        return null;
+                    }
+                    if (args.length >= 2 && args[1] instanceof Boolean
+                            && (Boolean) args[1]) {
+                        return chain.proceed(); // already a slide
                     }
                     int distance = Math.abs(target - current);
                     if (distance == 0) {

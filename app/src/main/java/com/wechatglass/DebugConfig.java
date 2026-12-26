@@ -20,6 +20,12 @@ final class DebugConfig {
     static final String KEY_DEBUG_XLOG = "debug_xlog_logcat";
     static final String KEY_DEBUG_VERBOSE = "debug_module_verbose";
     static final String KEY_DEBUG_INCLUDE_TEXT = "debug_include_text";
+    /** Local ADB/PC command interface switches; both default off. */
+    static final String KEY_DEBUG_WECHAT_CLI = "debug_wechat_cli";
+    static final String KEY_DEBUG_MODULE_CLI = "debug_module_cli";
+    static final String ACTION_CLI_WECHAT = "com.wechatglass.cli.WECHAT";
+    static final String ACTION_CLI_MODULE = "com.wechatglass.cli.MODULE";
+    static final String EXTRA_CLI_COMMAND = "cmd";
     /** WeChat capture duration; the module App has its own field. */
     static final String KEY_CAPTURE_SECONDS = "debug_capture_seconds";
     static final String KEY_CAPTURE_SECONDS_MODULE = "debug_capture_seconds_module";
@@ -64,6 +70,14 @@ final class DebugConfig {
 
     static boolean includeText(Context context) {
         return prefs(context).getBoolean(KEY_DEBUG_INCLUDE_TEXT, false);
+    }
+
+    static boolean wechatCliEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_DEBUG_WECHAT_CLI, false);
+    }
+
+    static boolean moduleCliEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_DEBUG_MODULE_CLI, false);
     }
 
     static int captureSeconds(Context context) {

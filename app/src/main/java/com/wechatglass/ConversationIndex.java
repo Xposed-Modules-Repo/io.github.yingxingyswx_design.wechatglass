@@ -186,6 +186,8 @@ final class ConversationIndex {
                             + " and (username like '%@chatroom'"
                             + " or username like '%@im.chatroom')");
 
+            // Build the complete index before exposing it. A failed query must
+            // not turn into a successful empty index; retry can rebuild later.
             FRIENDS.clear();
             GROUPS.clear();
             SYSTEM.clear();
@@ -247,6 +249,7 @@ final class ConversationIndex {
             dedupe(GROUPS);
             dedupe(SYSTEM);
             version++;
+            failed = false;
             loaded = true;
             android.util.Log.i("WeChatGlass", "HL index friends=" + FRIENDS.size()
                     + " (with conv=" + countWithConversation(FRIENDS) + ")"
@@ -402,6 +405,9 @@ final class ConversationIndex {
             cursor = rawQuery(db, sql);
             if (cursor != null) {
                 int userCol = cursor.getColumnIndex("username");
+                if (userCol < 0) {
+                    throw new IllegalStateException("rcontact has no username column");
+                }
                 int nickCol = cursor.getColumnIndex("nickname");
                 int remarkCol = cursor.getColumnIndex("conRemark");
                 int pyCol = cursor.getColumnIndex("pyInitial");
@@ -428,6 +434,7 @@ final class ConversationIndex {
             }
         } catch (Throwable throwable) {
             android.util.Log.e("WeChatGlass", "HL query failed: " + sql, throwable);
+            throw new IllegalStateException("rcontact query failed", throwable);
         } finally {
             if (cursor != null) {
                 try {
@@ -449,6 +456,9 @@ final class ConversationIndex {
                             + " order by flag desc, conversationTime desc");
             if (cursor != null) {
                 int userCol = cursor.getColumnIndex("username");
+                if (userCol < 0) {
+                    throw new IllegalStateException("rconversation has no username column");
+                }
                 int digestCol = cursor.getColumnIndex("digest");
                 int contentCol = cursor.getColumnIndex("content");
                 int typeCol = cursor.getColumnIndex("msgType");
@@ -484,6 +494,7 @@ final class ConversationIndex {
             }
         } catch (Throwable throwable) {
             android.util.Log.e("WeChatGlass", "HL conv query failed", throwable);
+            throw new IllegalStateException("rconversation query failed", throwable);
         } finally {
             if (cursor != null) {
                 try {

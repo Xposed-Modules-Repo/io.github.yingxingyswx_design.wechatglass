@@ -118,6 +118,8 @@ final class AntiRevokeHook {
             }
             Object message = readMessage(cl, talker, svrId);
             if (message == null) {
+                android.util.Log.w(PROBE_TAG, "revoke message not found " + talker
+                        + "/" + svrId);
                 return;
             }
             Object isSend = XposedHelpers.callMethod(message, "C0");
@@ -152,9 +154,13 @@ final class AntiRevokeHook {
         if (talker == null || talker.isEmpty() || svrId == 0L) {
             return null;
         }
-        Object logic = XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("o61.i9", cl), "b");
-        Object storage = XposedHelpers.callMethod(logic, "v");
+        // 8.0.81's revoke path obtains the message through the messenger
+        // foundation service.  o61.i9.b() is only the message-send logic and
+        // does not expose the storage used here.
+        Object service = XposedHelpers.callStaticMethod(
+                XposedHelpers.findClass("jr0.i1", cl), "v",
+                XposedHelpers.findClass("gt3.c4", cl));
+        Object storage = XposedHelpers.callMethod(service, "ik");
         return XposedHelpers.callMethod(storage, "S3", talker, svrId);
     }
 
@@ -173,6 +179,7 @@ final class AntiRevokeHook {
                 return;
             }
             AntiRevokeStore.setContext(context);
+            ChatBubbleStyler.markRowDirty(row, context);
             Object message = messageFromItem(param.args[1]);
             if (message == null) {
                 return;
@@ -200,10 +207,26 @@ final class AntiRevokeHook {
                 return;
             }
             showRow(row);
-            applyRecallStyle(row, self);
+            if (!applyRecallStyle(row, self)) {
+                hideRow(row);
+            }
         } catch (Throwable throwable) {
             XposedBridge.log(TAG + " anti-revoke bind failed: " + throwable);
         }
+    }
+
+    /** True for an incoming recall row that this module is intentionally keeping. */
+    static boolean isRetainedRecallRow(View row) {
+        if (row == null) {
+            return false;
+        }
+        Context context = row.getContext();
+        if (context == null || !HookConfig.antiRevokeEnabled(context)) {
+            return false;
+        }
+        String key = BOUND_KEYS.get(row);
+        return key != null && !Boolean.TRUE.equals(BOUND_SELF.get(row))
+                && AntiRevokeStore.isRecalledKey(context, key);
     }
 
     private static void refreshBound(String key) {
@@ -264,7 +287,9 @@ final class AntiRevokeHook {
         }
         if (enabled) {
             showRow(row);
-            applyRecallStyle(row, self);
+            if (!applyRecallStyle(row, self)) {
+                hideRow(row);
+            }
         } else {
             hideRow(row);
         }
@@ -365,10 +390,12 @@ final class AntiRevokeHook {
         return null;
     }
 
-    private static void applyRecallStyle(View row, boolean self) {
+    private static boolean applyRecallStyle(View row, boolean self) {
         View content = findMessageContent(row);
-        if (content == null) {
-            return;
+        if (content == null || !hasVisibleMessageContent(content, 0)) {
+            android.util.Log.i(PROBE_TAG, "hiding empty recalled row content="
+                    + (content == null ? "null" : content.getClass().getName()));
+            return false;
         }
         View previous = DIMMED_CONTENT.put(row, content);
         if (previous != null && previous != content) {
@@ -376,6 +403,47 @@ final class AntiRevokeHook {
         }
         content.setAlpha(RECALL_ALPHA);
         attachRecallLabel(row, self, content);
+        return true;
+    }
+
+    /**
+     * WeChat can replace a recalled message's content with an empty container
+     * while the row itself is still recycled. Treat text/images/media as
+     * content, but a bare background/empty ViewGroup as a placeholder.
+     * ImageViews count even while their bitmap is still loading.
+     */
+    private static boolean hasVisibleMessageContent(View view, int depth) {
+        if (view == null || depth > 18 || view.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            return text != null && text.length() > 0;
+        }
+        if (view instanceof android.widget.ImageView
+                || view instanceof android.view.SurfaceView
+                || view instanceof android.view.TextureView) {
+            return true;
+        }
+        // WeChat text bubbles use NeatTextView / MMNeat7extView, which extend
+        // View (not TextView) and draw their text themselves. Any visible
+        // custom leaf View is content; only a bare View or an empty container
+        // is a placeholder.
+        if (!(view instanceof ViewGroup) && view.getClass() != View.class) {
+            return true;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            if (group.getChildCount() == 0) {
+                return false;
+            }
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasVisibleMessageContent(group.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void clearRecallStyle(View row) {
@@ -482,8 +550,21 @@ final class AntiRevokeHook {
         }
         row.getLocationOnScreen(state.rowLocation);
         anchor.getLocationOnScreen(state.anchorLocation);
-        float anchorLeft = state.anchorLocation[0] - state.rowLocation[0];
-        float anchorRight = anchorLeft + anchor.getWidth();
+        // The custom bubble can paint past the content view (media/voice
+        // bubbles use an outset), so measure the bubble's visual edge instead
+        // of the inner content when one has been applied.
+        View bubble = ChatBubbleStyler.appliedBubbleFor(row, anchor);
+        View sideView = bubble != null ? bubble : anchor;
+        float outsetX = bubble != null ? ChatBubbleStyler.appliedOutsetX(bubble) : 0f;
+        int sideX = state.anchorLocation[0];
+        int sideWidth = anchor.getWidth();
+        if (sideView != anchor) {
+            sideView.getLocationOnScreen(state.bubbleLocation);
+            sideX = state.bubbleLocation[0];
+            sideWidth = sideView.getWidth();
+        }
+        float anchorLeft = sideX - state.rowLocation[0] - outsetX;
+        float anchorRight = sideX - state.rowLocation[0] + sideWidth + outsetX;
         float anchorBottom = state.anchorLocation[1] - state.rowLocation[1]
                 + anchor.getHeight();
         float gap = dp(row.getContext(), LABEL_GAP_DP);
@@ -547,6 +628,7 @@ final class AntiRevokeHook {
         final boolean self;
         final int[] rowLocation = new int[2];
         final int[] anchorLocation = new int[2];
+        final int[] bubbleLocation = new int[2];
         ViewTreeObserver.OnPreDrawListener listener;
 
         LabelState(View row, TextView label, View anchor, boolean self) {

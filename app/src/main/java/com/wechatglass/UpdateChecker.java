@@ -32,6 +32,7 @@ final class UpdateChecker {
                     + "io.github.yingxingyswx_design.wechatglass/releases/latest";
 
     private static final String MANDATORY_MARKER = "此更新不可跳过";
+    private static final String MANDATORY_MARKER_ALT = "此次更新不可跳过";
 
     private static Dialog mandatoryDialog;
     private static volatile boolean autoCheckedThisProcess;
@@ -129,7 +130,8 @@ final class UpdateChecker {
             return;
         }
         String rawNotes = release.notes == null ? "" : release.notes;
-        boolean mandatory = rawNotes.contains(MANDATORY_MARKER);
+        boolean mandatory = rawNotes.contains(MANDATORY_MARKER)
+                || rawNotes.contains(MANDATORY_MARKER_ALT);
         String notes = rawNotes.trim();
         if (notes.length() > 900) {
             notes = notes.substring(0, 900) + "…";

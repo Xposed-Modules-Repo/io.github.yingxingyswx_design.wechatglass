@@ -34,6 +34,7 @@ import java.util.List;
 final class HomeCategoryPage extends FrameLayout {
 
     static HomeCategoryPage current;
+    private static boolean announceLogged;
 
     interface OpenChat {
         void open(String username);
@@ -45,7 +46,7 @@ final class HomeCategoryPage extends FrameLayout {
 
     /** Long-press forwards to WeChat's own conversation menu (no DB writes). */
     interface LongPress {
-        boolean open(String username);
+        boolean open(String username, View row);
     }
 
     private final ListView list;
@@ -515,8 +516,48 @@ final class HomeCategoryPage extends FrameLayout {
         unreadLp.rightMargin = M3Theme.dp(context, 20f);
         row.addView(unread, unreadLp);
 
-        row.setTag(new Holder(avatar, name, preview, time, unread));
+        View announce = createWechatAnnounceView(context);
+        if (!announceLogged) {
+            announceLogged = true;
+            android.util.Log.i("WeChatGlassMenu",
+                    "MD row announce=" + (announce != null));
+        }
+        if (announce != null) {
+            row.addView(announce, new LinearLayout.LayoutParams(0, 0));
+        }
+        row.setTag(new Holder(avatar, name, preview, time, unread, announce));
         return row;
+    }
+
+    /**
+     * WeChat's long-click listener announces a NoMeasuredTextView found by
+     * R.id.kbq when accessibility is enabled. The native row has that view;
+     * our row needs the same lookup target so we can use our row as the popup
+     * anchor without crashing in that accessibility branch.
+     */
+    private View createWechatAnnounceView(Context context) {
+        int id = Ui.wechatId(context, "kbq", 0);
+        if (id <= 0) {
+            return null;
+        }
+        try {
+            Class<?> type = Class.forName("com.tencent.mm.ui.base.NoMeasuredTextView",
+                    false, context.getClassLoader());
+            java.lang.reflect.Constructor<?> ctor = type.getConstructor(
+                    Context.class, android.util.AttributeSet.class);
+            Object view = ctor.newInstance(context, null);
+            if (!(view instanceof View)) {
+                return null;
+            }
+            View announce = (View) view;
+            announce.setId(id);
+            announce.setVisibility(View.GONE);
+            announce.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return announce;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private void bind(LinearLayout row, ConversationIndex.Entry entry) {
@@ -536,10 +577,18 @@ final class HomeCategoryPage extends FrameLayout {
         row.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
-                return longPress != null && longPress.open(username);
+                return longPress != null && longPress.open(username, v);
             }
         });
         holder.name.setText(entry.display);
+        if (holder.announce != null) {
+            try {
+                holder.announce.getClass()
+                        .getMethod("setText", CharSequence.class)
+                        .invoke(holder.announce, entry.display);
+            } catch (Throwable ignored) {
+            }
+        }
         holder.avatar.setBackgroundColor(colorFor(entry.username));
         applyAvatarShape(holder.avatar);
         AvatarLoader.load(holder.avatar, entry.username);
@@ -628,14 +677,16 @@ final class HomeCategoryPage extends FrameLayout {
         final TextView preview;
         final TextView time;
         final TextView unread;
+        final View announce;
 
         Holder(android.widget.ImageView avatar, TextView name, TextView preview,
-               TextView time, TextView unread) {
+               TextView time, TextView unread, View announce) {
             this.avatar = avatar;
             this.name = name;
             this.preview = preview;
             this.time = time;
             this.unread = unread;
+            this.announce = announce;
         }
     }
 }

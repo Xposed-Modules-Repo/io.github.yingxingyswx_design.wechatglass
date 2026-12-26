@@ -35,6 +35,10 @@ final class ChatGlassHook {
 
     private static final String TAG = "WeChatGlass";
 
+    /** Input capsule: 30dp minimum + 8dp of vertical breathing room. */
+    private static final float INPUT_MIN_HEIGHT_DP = 30f;
+    private static final float INPUT_VERTICAL_PAD_DP = 8f;
+
     // Resource ids from WeChat 8.0.79. Used as hints; every lookup is validated
     // by view class before use.
     private static final int ID_ACTION_BAR_CONTAINER = 0x7f0a00d3;
@@ -93,6 +97,10 @@ final class ChatGlassHook {
     private boolean listBaseSaved;
     private int appliedTopPad = -1;
     private int appliedBottomPad = -1;
+    private boolean inputFocusWasFocused;
+    private boolean lastImeVisible;
+    private float listCounterShift;
+    private String lastInputHeightLog;
 
     private GlassChipView backChip;
     private GlassChipView titleChip;
@@ -128,6 +136,8 @@ final class ChatGlassHook {
 
     private ViewTreeObserver.OnGlobalLayoutListener globalLayoutListener;
     private ViewTreeObserver.OnScrollChangedListener scrollListener;
+    private ViewTreeObserver.OnGlobalLayoutListener installRetryListener;
+    private boolean geometryPosted;
     private long lastGeometrySignature = Long.MIN_VALUE;
 
     private final Runnable tick = new Runnable() {
@@ -136,12 +146,11 @@ final class ChatGlassHook {
             if (!attached) {
                 return;
             }
-            // Footer geometry depends on WeChat's own re-measure; keep the
-            // 600ms refresh here so the input bar never drifts off-screen.
+            // Low-frequency safety fallback only. Normal updates are driven by
+            // layout/scroll events below.
             try {
                 applyEdgeLayout();
-                updateTopGeometry();
-                nudgeOpenPanel();
+                postGeometryEvent();
             } catch (Throwable throwable) {
                 // Keep the upkeep alive: one bad traversal used to end this
                 // runnable for the rest of the chat session, because the
@@ -152,7 +161,7 @@ final class ChatGlassHook {
                     Log.e(TAG, "tick failed", throwable);
                 }
             }
-            handler.postDelayed(this, 600L);
+            handler.postDelayed(this, 3000L);
         }
     };
 
@@ -252,16 +261,45 @@ final class ChatGlassHook {
                 if (destroyed) {
                     return;
                 }
-                if (!tryInstall()) {
-                    attempts++;
-                    if (attempts < 20) {
-                        decor.postDelayed(this, 150L);
-                    } else {
-                        Log.w(TAG, "chat glass: views not found, give up");
-                    }
+                if (tryInstall()) {
+                    return;
                 }
+                if (installRetryListener != null || decor == null
+                        || !decor.getViewTreeObserver().isAlive()) {
+                    return;
+                }
+                decor.getViewTreeObserver().addOnGlobalLayoutListener(
+                        installRetryListener = new ViewTreeObserver.OnGlobalLayoutListener() {
+                            @Override
+                            public void onGlobalLayout() {
+                                if (destroyed) {
+                                    removeInstallRetry();
+                                    return;
+                                }
+                                if (tryInstall()) {
+                                    removeInstallRetry();
+                                    return;
+                                }
+                                attempts++;
+                                if (attempts >= 20) {
+                                    Log.w(TAG, "chat glass: views not found, give up");
+                                    removeInstallRetry();
+                                }
+                            }
+                        });
             }
         });
+    }
+
+    private void removeInstallRetry() {
+        if (installRetryListener != null && decor != null) {
+            try {
+                decor.getViewTreeObserver().removeOnGlobalLayoutListener(
+                        installRetryListener);
+            } catch (Throwable ignored) {
+            }
+        }
+        installRetryListener = null;
     }
 
     /**
@@ -398,6 +436,10 @@ final class ChatGlassHook {
         return Ui.wechatId(activity, name, fallback);
     }
 
+    private boolean verboseLogs() {
+        return activity != null && HookConfig.debugVerboseEnabled(activity);
+    }
+
     private boolean tryInstall() {
         if (attached) {
             return true;
@@ -523,6 +565,7 @@ final class ChatGlassHook {
                     return;
                 }
                 applyEdgeLayout();
+                postGeometryEvent();
             }
         };
         observer.addOnGlobalLayoutListener(globalLayoutListener);
@@ -537,17 +580,10 @@ final class ChatGlassHook {
         };
         scrollLayout.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         attached = true;
-        decor.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (destroyed) {
-                    return;
-                }
-                ensureFooterGlass();
-            }
-        }, 1000L);
         updateTopGeometry();
         lastGeometrySignature = geometrySignature();
-        handler.postDelayed(tick, 600L);
+        postGeometryEvent();
+        handler.postDelayed(tick, 3000L);
         renderer.requestUpdate();
         Log.i(TAG, "chat glass attached: content=" + contentFrame.getClass().getName()
                 + " scroll=" + scrollLayout.getClass().getName());
@@ -587,7 +623,7 @@ final class ChatGlassHook {
     }
 
     private void dumpTopBars(View view, int depth) {
-        if (view == null) return;
+        if (!verboseLogs() || view == null) return;
         String n = view.getClass().getName();
         if (n.contains("ActionBar") || n.contains("Toolbar") || n.contains("Title")) {
             int[] loc = new int[2];
@@ -1443,29 +1479,57 @@ final class ChatGlassHook {
     private void startPillLoop() {
         if (pillLoopStarted || decor == null) return;
         pillLoopStarted = true;
-        decor.postDelayed(new Runnable() {
-            @Override public void run() {
+        postGeometryEvent();
+    }
+
+    /** Coalesces layout/scroll signals into one next-frame geometry pass. */
+    private void postGeometryEvent() {
+        if (geometryPosted || destroyed || decor == null) {
+            return;
+        }
+        geometryPosted = true;
+        decor.post(new Runnable() {
+            @Override
+            public void run() {
+                geometryPosted = false;
                 if (destroyed) {
                     return;
                 }
-                assertWallScope();
-                // Only re-assert the window flags when the window size changed.
-                // Calling setDecorFitsSystemWindows()/requestApplyInsets() every
-                // 250ms restarted the insets/layout pass and made the whole chat
-                // page visibly jump.
-                int height = decor == null ? 0 : decor.getHeight();
-                if (height != lastEdgeWindowHeight) {
-                    lastEdgeWindowHeight = height;
-                    applyEdgeToEdge();
-                }
-                ensureLiquidPills();
-                ensureFooterLiquid();
-                ensureWallpaperLayer();
-                installTopBarPreDraw();
-                if (!destroyed && decor != null) decor.postDelayed(this, 250);
+                runGeometryEvent();
             }
-        }, 250);
-        android.util.Log.i("WeChatGlass", "CB pill loop started");
+        });
+    }
+
+    private void runGeometryEvent() {
+        try {
+            updateTopGeometry();
+            nudgeOpenPanel();
+            ensurePillViews();
+        } catch (Throwable throwable) {
+            if (!tickErrorLogged) {
+                tickErrorLogged = true;
+                Log.e(TAG, "geometry event failed", throwable);
+            }
+        }
+    }
+
+    private void ensurePillViews() {
+        if (decor == null) {
+            return;
+        }
+        assertWallScope();
+        // Only re-assert the window flags when the window size changed.
+        // Re-applying them on every layout restarted the insets pass and made
+        // the whole chat page visibly jump.
+        int height = decor.getHeight();
+        if (height != lastEdgeWindowHeight) {
+            lastEdgeWindowHeight = height;
+            applyEdgeToEdge();
+        }
+        ensureLiquidPills();
+        ensureFooterLiquid();
+        ensureWallpaperLayer();
+        installTopBarPreDraw();
     }
 
     private void assertWallScope() {
@@ -1657,7 +1721,7 @@ final class ChatGlassHook {
             if (looksLikeInputRow(cur)) { bar = cur; break; }
             cur = cur.getParent() instanceof View ? (View) cur.getParent() : null;
         }
-        if (bar == null || bar.getHeight() > Ui.dp(activity, 80f)) { android.util.Log.i("WeChatGlass", "footer glass skip bad h=" + (bar == null ? -1 : bar.getHeight())); decor.postDelayed(new Runnable() { @Override public void run() { ensureFooterGlass(); } }, 800L); return; }
+        if (bar == null || bar.getHeight() > Ui.dp(activity, 80f)) { android.util.Log.i("WeChatGlass", "footer glass skip bad h=" + (bar == null ? -1 : bar.getHeight())); return; }
         View quoteRow = findFooterQuoteRow(bar, footer);
         View anchor = bar;
         if (quoteRow != null) {
@@ -1688,17 +1752,19 @@ final class ChatGlassHook {
             renderer.addSkipTarget(quoteRow);
         }
         renderer.addSkipTarget(footer);
-        StringBuilder diag = new StringBuilder("anchor diag");
-        View pv = anchor;
-        for (int k = 0; k < 4 && pv != null; k++) {
-            int[] pl = new int[2];
-            pv.getLocationOnScreen(pl);
-            diag.append(' ').append(pv.getClass().getSimpleName())
-                .append('[').append(pl[0]).append(',').append(pl[1]).append(']')
-                .append(pl[0]).append('/').append(pv.getWidth()).append('x').append(pv.getHeight());
-            pv = pv.getParent() instanceof View ? (View) pv.getParent() : null;
+        if (verboseLogs()) {
+            StringBuilder diag = new StringBuilder("anchor diag");
+            View pv = anchor;
+            for (int k = 0; k < 4 && pv != null; k++) {
+                int[] pl = new int[2];
+                pv.getLocationOnScreen(pl);
+                diag.append(' ').append(pv.getClass().getSimpleName())
+                    .append('[').append(pl[0]).append(',').append(pl[1]).append(']')
+                    .append(pl[0]).append('/').append(pv.getWidth()).append('x').append(pv.getHeight());
+                pv = pv.getParent() instanceof View ? (View) pv.getParent() : null;
+            }
+            android.util.Log.i("WeChatGlass", diag.toString());
         }
-        android.util.Log.i("WeChatGlass", diag.toString());
         // Only build the drawable once: re-creating it every pass threw away
         // its corner state and allocated on every frame.
         // Capture ChattingContent (wallpaper + message list), not the list
@@ -1729,9 +1795,11 @@ final class ChatGlassHook {
         inputRow = bar;
         footerGlassAnchor = anchor;
         footerGlassSet = true;
-        android.util.Log.i("WeChatGlass", "footer glass set on "
-                + anchor.getClass().getSimpleName()
-                + (anchor != bar ? " (input+quote)" : ""));
+        if (verboseLogs()) {
+            android.util.Log.i("WeChatGlass", "footer glass set on "
+                    + anchor.getClass().getSimpleName()
+                    + (anchor != bar ? " (input+quote)" : ""));
+        }
     }
 
     private static void makeTranslucent(View view, int alpha) {
@@ -1918,6 +1986,7 @@ final class ChatGlassHook {
     private void applyEdgeLayout() {
         // tick: re-apply top offset (WeChat resets translation on its layout)
         syncTopBarOffset();
+        watchInputFocus();
         ensureFooterGlass();
         if (renderer == null) {
             return;
@@ -1926,7 +1995,8 @@ final class ChatGlassHook {
         applyStatusBar();
         extendChatToBottom();
         reparentActionBar();
-        if (actionBar != null && actionBar.getParent() instanceof ViewGroup) {
+        if (verboseLogs() && actionBar != null
+                && actionBar.getParent() instanceof ViewGroup) {
             ViewGroup pv = (ViewGroup) actionBar.getParent();
             StringBuilder sb = new StringBuilder("CO order parent=" + pv.getClass().getSimpleName());
             for (int i = 0; i < pv.getChildCount(); i++) {
@@ -2120,6 +2190,9 @@ final class ChatGlassHook {
      * without guessing.
      */
     private void dumpChatLayout(View panel) {
+        if (!verboseLogs()) {
+            return;
+        }
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastLayoutDump < 1500L) {
             return;
@@ -2310,11 +2383,23 @@ final class ChatGlassHook {
      * glass pass and left the panel transparent after the first re-open.
      */
     private static boolean isLaidOutVisible(View view) {
-        return view != null
-                && view.getVisibility() == View.VISIBLE
-                && view.getWidth() > 0
-                && view.getHeight() > 0
-                && view.getParent() != null;
+        if (view == null || view.getVisibility() != View.VISIBLE
+                || view.getWidth() <= 0 || view.getHeight() <= 0
+                || view.getParent() == null) {
+            return false;
+        }
+        // Closed panels stay VISIBLE but are laid out below the window. Treat
+        // them as open only when they actually intersect the screen; otherwise
+        // every chat entry triggers a needless panel glass capture and scroll.
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        View root = view.getRootView();
+        int rootHeight = root == null ? 0 : root.getHeight();
+        if (rootHeight <= 0) {
+            rootHeight = view.getResources().getDisplayMetrics().heightPixels;
+        }
+        return rootHeight <= 0
+                || (location[1] < rootHeight && location[1] + view.getHeight() > 0);
     }
 
     /**
@@ -2457,6 +2542,66 @@ final class ChatGlassHook {
         return true;
     }
 
+    /**
+     * Tapping the input box should land on the newest message. WeChat does
+     * this itself in native code, but the edge-to-edge re-layout can swallow
+     * the focus/keyboard event. Watch focus and the IME inset from the
+     * existing tick instead of replacing the EditText's own listeners.
+     */
+    private void watchInputFocus() {
+        if (footer == null || decor == null) {
+            return;
+        }
+        View edit = findVisibleEditText(footer, 0);
+        boolean focused = edit != null && edit.isFocused();
+        int imeBottom = imeBottom();
+        boolean imeVisible = imeBottom > 0;
+        boolean justFocused = focused && !inputFocusWasFocused;
+        boolean justOpened = focused && imeVisible && !lastImeVisible;
+        if (justFocused || justOpened) {
+            Log.i(TAG, "input focus/ime -> bottom focus=" + justFocused
+                    + " ime=" + imeVisible + " h=" + imeBottom);
+            scrollListToBottom();
+            if (edit != null) {
+                edit.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!destroyed) {
+                            scrollListToBottom();
+                        }
+                    }
+                }, 320L);
+                edit.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!destroyed) {
+                            scrollListToBottom();
+                        }
+                    }
+                }, 620L);
+            }
+        }
+        inputFocusWasFocused = focused;
+        lastImeVisible = imeVisible;
+    }
+
+    private int imeBottom() {
+        if (decor == null) {
+            return 0;
+        }
+        android.view.WindowInsets insets = decor.getRootWindowInsets();
+        if (insets == null) {
+            return 0;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            return insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+        }
+        // Pre-30 system insets also contain the navigation bar; the stable
+        // inset is what remains when the IME is hidden.
+        return Math.max(0, insets.getSystemWindowInsetBottom()
+                - insets.getStableInsetBottom());
+    }
+
     /** Scrolls the conversation to the newest message (used when a panel opens). */
     private void scrollListToBottom() {
         final View target = list;
@@ -2545,6 +2690,18 @@ final class ChatGlassHook {
                         if (!attached) {
                             return true;
                         }
+                        // Only compensate while a panel is actually open. The
+                        // normal chat pull-down/overscroll also moves the list;
+                        // counter-shifting there leaves it visibly stuck (the
+                        // "swipe down won't rebound" bug).
+                        if (!isPanelOpen()) {
+                            if (listCounterShift != 0f) {
+                                listView.setTranslationY(0f);
+                                listCounterShift = 0f;
+                                Log.i(TAG, "list counterShift reset (panel closed)");
+                            }
+                            return true;
+                        }
                         int[] ll = new int[2];
                         listView.getLocationOnScreen(ll);
                         float current = listView.getTranslationY();
@@ -2558,6 +2715,7 @@ final class ChatGlassHook {
                         if (Math.abs(target - current) > 0.5f) {
                             listView.setTranslationY(target);
                         }
+                        listCounterShift = target;
                         return true;
                     }
                 });
@@ -2879,10 +3037,12 @@ final class ChatGlassHook {
         }
         if (input == null || !input.isShown() || input.getHeight() == 0) return;
         android.widget.EditText edit = (android.widget.EditText) editView;
+        View editCapsule = editView.getParent() instanceof View
+                ? (View) editView.getParent() : null;
         int lines = Math.max(1, edit.getLineCount());
         int content = Math.max(1, edit.getLineHeight()) * lines;
-        int minHeight = Ui.dp(activity, 32f);
-        int pad = Ui.dp(activity, 12f);
+        int minHeight = Ui.dp(activity, INPUT_MIN_HEIGHT_DP);
+        int pad = Ui.dp(activity, INPUT_VERTICAL_PAD_DP);
         int target = Math.max(minHeight, content + pad);
         int extra = Math.max(0, target - content);
         int top = extra / 2;
@@ -2890,7 +3050,16 @@ final class ChatGlassHook {
         if (lines <= 1 && inputRow != null && inputRow.getHeight() > 0) {
             inputCapsuleRadius = inputRow.getHeight() / 2f;
         }
+        // TextView's min-height and View's minimum-height are separate
+        // constraints in WeChat's MMFlexEditText hierarchy. The XML sets
+        // android:minHeight=40dp on both the inner EditText and its outer
+        // FrameLayout; lowering only EditText#setMinHeight leaves the outer
+        // 40dp floor in place, so the visible capsule never gets shorter.
         if (edit.getMinHeight() != target) edit.setMinHeight(target);
+        if (edit.getMinimumHeight() != target) edit.setMinimumHeight(target);
+        if (editCapsule != null && editCapsule.getMinimumHeight() != target) {
+            editCapsule.setMinimumHeight(target);
+        }
         if (edit.getPaddingTop() != top || edit.getPaddingBottom() != bottom) {
             edit.setPadding(edit.getPaddingLeft(), top, edit.getPaddingRight(), bottom);
         }
@@ -2899,6 +3068,27 @@ final class ChatGlassHook {
         // tint layer. Letting the EditText's minHeight/padding drive a natural
         // wrap_content height shortens the input without deforming the box; it
         // also lets multi-line text grow the whole row (and the glass) cleanly.
+        if (HookConfig.debugModeEnabled(activity)) {
+            String diag = "input height adjust"
+                    + " lines=" + lines
+                    + " lineH=" + edit.getLineHeight()
+                    + " content=" + content
+                    + " target=" + target
+                    + " editMinH=" + edit.getMinHeight()
+                    + " editViewMinH=" + edit.getMinimumHeight()
+                    + " actualH=" + edit.getHeight()
+                    + " pad=" + top + "/" + bottom
+                    + " rowH=" + (inputRow == null ? -1 : inputRow.getHeight())
+                    + " inputH=" + input.getHeight()
+                    + " inputMinH=" + input.getMinimumHeight()
+                    + " capsuleH=" + (editCapsule == null ? -1 : editCapsule.getHeight())
+                    + " capsuleMinH=" + (editCapsule == null
+                            ? -1 : editCapsule.getMinimumHeight());
+            if (!diag.equals(lastInputHeightLog)) {
+                lastInputHeightLog = diag;
+                Log.i(TAG, diag);
+            }
+        }
     }
 
     /**
@@ -3116,6 +3306,7 @@ final class ChatGlassHook {
         attached = false;
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
+        removeInstallRetry();
         if (globalLayoutListener != null && decor != null) {
             decor.getViewTreeObserver().removeOnGlobalLayoutListener(globalLayoutListener);
             globalLayoutListener = null;

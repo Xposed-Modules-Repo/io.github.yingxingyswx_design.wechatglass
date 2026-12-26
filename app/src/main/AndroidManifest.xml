@@ -38,6 +38,18 @@
             android:exported="false"
             android:label="调试功能" />
 
+        <!-- ADB/PC debug CLI. DUMP keeps it shell/root-only; the CLI switches
+             in the debug pages are an additional opt-in gate. -->
+        <receiver
+            android:name="com.wechatglass.DebugCliReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.wechatglass.cli.WECHAT" />
+                <action android:name="com.wechatglass.cli.MODULE" />
+            </intent-filter>
+        </receiver>
+
         <meta-data
             android:name="xposedmodule"
             android:value="true" />

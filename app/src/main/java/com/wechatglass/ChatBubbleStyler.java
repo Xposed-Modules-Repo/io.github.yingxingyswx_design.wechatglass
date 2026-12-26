@@ -1,8 +1,10 @@
 package com.wechatglass;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
 import com.wechatglass.m3.M3ColorScheme;
@@ -12,6 +14,9 @@ import com.wechatglass.m3.M3Type;
 
 import java.util.ArrayList;
 import java.lang.reflect.Array;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.text.SimpleDateFormat;
@@ -35,6 +40,10 @@ final class ChatBubbleStyler {
 
     private static final int ID_BKJ = 0x7f0a0f8a;
     private static final int ID_BKL = 0x7f0a0f8d;
+    /** R.id.brc: the group-chat sender nickname above the message bubble. */
+    private static final int ID_SENDER_NAME = 0x7f0a10df;
+    /** R.id.brp: the voice bubble TextView in layouts vv/xe. */
+    private static final int ID_VOICE_BUBBLE = 0x7f0a10f2;
 
     private static final WeakHashMap<android.app.Activity, Session> SESSIONS =
             new WeakHashMap<>();
@@ -53,6 +62,22 @@ final class ChatBubbleStyler {
             new WeakHashMap<>();
     private static final WeakHashMap<View, String> APPLIED_DIAGNOSTICS =
             new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> VOICE_CHROME_LOGGED =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View, String> MEDIA_TREE_DUMPED =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View,
+            android.view.ViewTreeObserver.OnPreDrawListener> VOICE_PREDRAW =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View, String> STYLE_SIGNATURES =
+            new WeakHashMap<>();
+    private static volatile boolean cachedRoundAvatarEnabled;
+    private static volatile boolean cachedMediaBubbleEnabled;
+    private static volatile boolean verboseDiagnostics;
+    private static volatile int styleConfigEpoch;
+    private static volatile String styleConfigSignature = "";
+    private static final java.util.concurrent.atomic.AtomicBoolean CONFIG_LISTENER =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final WeakHashMap<View, TextView> MESSAGE_TIME_LABELS =
             new WeakHashMap<>();
     private static final WeakHashMap<View, ViewGroup> MESSAGE_TIME_HOSTS =
@@ -67,7 +92,6 @@ final class ChatBubbleStyler {
             new WeakHashMap<>();
     private static final WeakHashMap<TextView, Integer> MESSAGE_TIME_BG =
             new WeakHashMap<>();
-    private static final int MAX_TIME_GRAPH_OBJECTS = 160;
     private static final int MAX_DIAGNOSTIC_ITEMS = 48;
     private static final int MAX_DIAGNOSTIC_VIEWS = 32;
     private static final int MAX_DIAGNOSTIC_CANDIDATES = 12;
@@ -93,35 +117,28 @@ final class ChatBubbleStyler {
     private static volatile boolean stickerRoundOn;
     private static volatile boolean bubbleStyleOn;
     private static volatile int bubbleColorValue = 0xFF07C160;
-    private static boolean glassLoopRunning;
+
 
     /**
      * Background drawables are baked into the row's display list, so a scrolled
      * bubble would keep the wallpaper crop from where it was first drawn.
-     * Invalidating the styled rows every frame keeps the glass aligned.
+     * Invalidate from scroll/layout events instead of a permanent 16ms loop.
      */
     private static void ensureGlassLoop(View any) {
-        if (glassLoopRunning || any == null) {
+        if (any != null) {
+            invalidateAppliedBubbles();
+        }
+    }
+
+    private static void invalidateAppliedBubbles() {
+        if (!bubbleGlass) {
             return;
         }
-        glassLoopRunning = true;
-        final android.os.Handler handler = new android.os.Handler(
-                android.os.Looper.getMainLooper());
-        handler.post(new Runnable() {
-            @Override
-            public void run() {
-                if (!bubbleGlass) {
-                    glassLoopRunning = false;
-                    return;
-                }
-                for (View view : APPLIED.keySet()) {
-                    if (view != null) {
-                        view.invalidate();
-                    }
-                }
-                handler.postDelayed(this, 16L);
+        for (View view : APPLIED.keySet()) {
+            if (view != null) {
+                view.invalidate();
             }
-        });
+        }
     }
     private static final java.util.WeakHashMap<View, Boolean> PAG_HIDDEN =
             new java.util.WeakHashMap<>();
@@ -137,42 +154,40 @@ final class ChatBubbleStyler {
     private static long messageTimeSwitchCheckedAt;
 
     private static final class Session {
+        final android.app.Activity activity;
         final android.os.Handler handler = new android.os.Handler(
                 android.os.Looper.getMainLooper());
         Runnable poller;
         boolean enabled;
-    }
+        ViewGroup list;
+        View decor;
+        final WeakHashMap<View, Boolean> dirtyRows = new WeakHashMap<>();
+        final WeakHashMap<View, Boolean> forcedRows = new WeakHashMap<>();
+        final WeakHashMap<View, Boolean> pendingRows = new WeakHashMap<>();
+        View.OnLayoutChangeListener listLayoutListener;
+        Object childListenerProxy;
+        Class<?> childListenerInterface;
+        Object scrollListenerProxy;
+        Class<?> scrollListenerInterface;
+        ViewTreeObserver.OnPreDrawListener preDraw;
+        ViewTreeObserver.OnGlobalLayoutListener globalLayout;
+        ViewTreeObserver.OnScrollChangedListener scrollChanged;
+        int lastFirst = Integer.MIN_VALUE;
+        int lastLast = Integer.MIN_VALUE;
+        long eventsEnqueued;
+        long eventsForced;
+        long eventsSoft;
+        long eventsFromBind;
+        long eventsConsumed;
+        long eventsFailed;
+        long eventsDropped;
+        long eventsPending;
+        long eventsAttached;
+        long scrollMarks;
+        long resyncs;
 
-    private static final class TimeSearch {
-        final IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
-        long bestMillis;
-        int bestRank = Integer.MAX_VALUE;
-        int objectsVisited;
-        String bestPath = "-";
-        final ArrayList<String> modelPaths = new ArrayList<>();
-        final ArrayList<String> timeFields = new ArrayList<>();
-
-        void consider(long value, int depth, String path) {
-            long millis = normalizeTimestamp(value);
-            String lower = path.toLowerCase(Locale.ROOT);
-            if ((lower.contains("time") || lower.contains("date")
-                    || lower.contains("create") || lower.contains("send"))
-                    && timeFields.size() < 12) {
-                timeFields.add(path + (millis > 0 ? "=valid" : "=out-of-range"));
-            }
-            if (millis <= 0) {
-                return;
-            }
-            int hint = lower.contains("createtime") ? 5
-                    : lower.contains("msgtime") || lower.contains("sendtime") ? 4
-                    : lower.contains("timestamp") || lower.contains("date") ? 3
-                    : lower.contains("time") ? 2 : 0;
-            int rank = depth * 10 - hint;
-            if (rank < bestRank) {
-                bestMillis = millis;
-                bestRank = rank;
-                bestPath = path;
-            }
+        Session(android.app.Activity activity) {
+            this.activity = activity;
         }
     }
 
@@ -346,8 +361,55 @@ final class ChatBubbleStyler {
         if (activity == null || SESSIONS.containsKey(activity)) {
             return;
         }
-        final Session session = new Session();
+        refreshStyleConfig(activity);
+        ensureConfigListener();
+        final Session session = new Session(activity);
         SESSIONS.put(activity, session);
+        session.enabled = true;
+        updateActive();
+        View decor = activity.getWindow() == null
+                ? null : activity.getWindow().getDecorView();
+        session.decor = decor;
+        if (decor != null) {
+            session.globalLayout = new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        detach(activity);
+                        return;
+                    }
+                    ViewGroup list = findChatList(activity);
+                    if (list != null && list != session.list) {
+                        bindList(session, list);
+                    }
+                }
+            };
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(session.globalLayout);
+            session.preDraw = new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        detach(activity);
+                        return true;
+                    }
+                    promotePending(session);
+                    flushSession(session, false);
+                    return true;
+                }
+            };
+            decor.getViewTreeObserver().addOnPreDrawListener(session.preDraw);
+            session.scrollChanged = new ViewTreeObserver.OnScrollChangedListener() {
+                @Override
+                public void onScrollChanged() {
+                    invalidateAppliedBubbles();
+                }
+            };
+            decor.getViewTreeObserver().addOnScrollChangedListener(session.scrollChanged);
+        }
+        ViewGroup initial = findChatList(activity);
+        if (initial != null) {
+            bindList(session, initial);
+        }
         session.poller = new Runnable() {
             @Override
             public void run() {
@@ -356,42 +418,430 @@ final class ChatBubbleStyler {
                     return;
                 }
                 try {
-                    // Chat styling is a chat-page concern, not a home-list switch:
-                    // WeChat 8.0.81 opens chats inside LauncherUI even when the
-                    // home list stays native.
-                    boolean enabled = true;
-                    session.enabled = enabled;
-                    bubbleTail = HookConfig.bubbleTail(activity);
-                    forceWhiteText = HookConfig.chatTextWhite(activity);
-                    redPacketIconOn = HookConfig.redPacketIcon(activity);
-                    bubbleGlass = HookConfig.bubbleGlass(activity);
-                    bubbleGlassTint = HookConfig.bubbleGlassTint(activity);
-                    bubbleNoRim = HookConfig.bubbleNoRim(activity);
-                    bubbleGlassTintColor = HookConfig.bubbleGlassTintColor(activity);
-                    stickerRoundOn = HookConfig.stickerRound(activity);
-                    bubbleStyleOn = HookConfig.bubbleStyle(activity);
-                    bubbleColorValue = HookConfig.bubbleColor(activity);
+                    refreshStyleConfig(activity);
                     updateActive();
-                    if (enabled) {
-                        View decor = activity.getWindow() == null
-                                ? null : activity.getWindow().getDecorView();
-                        View list = decor == null ? null
-                                : Ui.findByClassContains(decor, "ScrollControlRecyclerView");
-                        if (list instanceof ViewGroup) {
-                            ViewGroup group = (ViewGroup) list;
-                            for (int i = 0; i < group.getChildCount(); i++) {
-                                styleItem(group.getChildAt(i), activity);
-                            }
+                    ViewGroup list = findChatList(activity);
+                    if (list != null && list != session.list) {
+                        bindList(session, list);
+                    }
+                    if (session.list != null) {
+                        session.resyncs++;
+                        markAttached(session, true);
+                        flushSession(session, true);
+                        if (verboseDiagnostics
+                                || HookConfig.debugModeEnabled(session.activity)) {
+                            android.util.Log.i("WeChatGlass", "CB events"
+                                    + " enqueued=" + session.eventsEnqueued
+                                    + " forced=" + session.eventsForced
+                                    + " soft=" + session.eventsSoft
+                                    + " bind=" + session.eventsFromBind
+                                    + " consumed=" + session.eventsConsumed
+                                    + " failed=" + session.eventsFailed
+                                    + " dropped=" + session.eventsDropped
+                                    + " pending=" + session.eventsPending
+                                    + " attach=" + session.eventsAttached
+                                    + " scroll=" + session.scrollMarks
+                                    + " resyncs=" + session.resyncs
+                                    + " dirty=" + session.dirtyRows.size()
+                                    + " held=" + session.pendingRows.size()
+                                    + " attached=" + session.list.getChildCount()
+                                    + " config=" + styleConfigEpoch);
                         }
-                    } else {
-                        restoreOriginalViews();
                     }
                 } catch (Throwable ignored) {
                 }
-                session.handler.postDelayed(this, 600L);
+                session.handler.postDelayed(this, 3000L);
             }
         };
-        session.handler.postDelayed(session.poller, 300L);
+        session.handler.postDelayed(session.poller, 3000L);
+    }
+
+    private static void refreshStyleConfig(Context context) {
+        if (context == null) {
+            return;
+        }
+        boolean tail = HookConfig.bubbleTail(context);
+        boolean white = HookConfig.chatTextWhite(context);
+        boolean red = HookConfig.redPacketIcon(context);
+        boolean glass = HookConfig.bubbleGlass(context);
+        boolean tint = HookConfig.bubbleGlassTint(context);
+        boolean noRim = HookConfig.bubbleNoRim(context);
+        int tintColor = HookConfig.bubbleGlassTintColor(context);
+        boolean sticker = HookConfig.stickerRound(context);
+        boolean style = HookConfig.bubbleStyle(context);
+        int color = HookConfig.bubbleColor(context);
+        boolean roundAvatar = HookConfig.roundAvatarEnabled(context);
+        boolean media = HookConfig.mediaBubbleEnabled(context);
+        boolean verbose = HookConfig.debugVerboseEnabled(context);
+        String signature = tail + "|" + white + "|" + red + "|" + glass + "|" + tint
+                + "|" + noRim + "|" + tintColor + "|" + sticker + "|" + style + "|"
+                + color + "|" + roundAvatar + "|" + media + "|" + verbose;
+        bubbleTail = tail;
+        forceWhiteText = white;
+        redPacketIconOn = red;
+        bubbleGlass = glass;
+        bubbleGlassTint = tint;
+        bubbleNoRim = noRim;
+        bubbleGlassTintColor = tintColor;
+        stickerRoundOn = sticker;
+        bubbleStyleOn = style;
+        bubbleColorValue = color;
+        cachedRoundAvatarEnabled = roundAvatar;
+        cachedMediaBubbleEnabled = media;
+        verboseDiagnostics = verbose;
+        if (!signature.equals(styleConfigSignature)) {
+            styleConfigSignature = signature;
+            styleConfigEpoch++;
+        }
+    }
+
+    private static void ensureConfigListener() {
+        if (!CONFIG_LISTENER.compareAndSet(false, true)) {
+            return;
+        }
+        HookConfig.addOnChange(new Runnable() {
+            @Override
+            public void run() {
+                for (Session session : new ArrayList<>(SESSIONS.values())) {
+                    if (session.activity.isFinishing() || session.activity.isDestroyed()) {
+                        continue;
+                    }
+                    refreshStyleConfig(session.activity);
+                    markAttached(session, true);
+                    if (session.decor != null) {
+                        session.decor.invalidate();
+                    }
+                }
+                updateActive();
+            }
+        });
+    }
+
+    private static ViewGroup findChatList(android.app.Activity activity) {
+        View decor = activity.getWindow() == null
+                ? null : activity.getWindow().getDecorView();
+        if (decor == null) {
+            return null;
+        }
+        View list = Ui.findByClassContains(decor, "ScrollControlRecyclerView");
+        // Use only framework types here. WeChat may load its RecyclerView from
+        // a Tinker classloader, so a compile-time `instanceof RecyclerView`
+        // check can be false even though the class name matches.
+        return list instanceof ViewGroup ? (ViewGroup) list : null;
+    }
+
+    private static void bindList(final Session session, final ViewGroup list) {
+        unbindList(session);
+        session.list = list;
+        session.listLayoutListener = new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                    markAttached(session, true);
+                    invalidateAppliedBubbles();
+                }
+            }
+        };
+        list.addOnLayoutChangeListener(session.listLayoutListener);
+        installRecyclerListeners(session, list);
+        markAttached(session, true);
+    }
+
+    private static void unbindList(Session session) {
+        if (session == null) {
+            return;
+        }
+        ViewGroup list = session.list;
+        if (list != null) {
+            if (session.listLayoutListener != null) {
+                list.removeOnLayoutChangeListener(session.listLayoutListener);
+            }
+            removeRecyclerListener(list, "removeOnChildAttachStateChangeListener",
+                    session.childListenerInterface, session.childListenerProxy);
+            removeRecyclerListener(list, "removeOnScrollListener",
+                    session.scrollListenerInterface, session.scrollListenerProxy);
+        }
+        session.list = null;
+        session.listLayoutListener = null;
+        session.childListenerProxy = null;
+        session.childListenerInterface = null;
+        session.scrollListenerProxy = null;
+        session.scrollListenerInterface = null;
+        session.dirtyRows.clear();
+        session.forcedRows.clear();
+        session.pendingRows.clear();
+    }
+
+    /**
+     * Registers RecyclerView listeners through its own classloader. WeChat can
+     * load RecyclerView from a Tinker loader, so the module must not reference
+     * androidx.recyclerview types directly.
+     */
+    private static void installRecyclerListeners(final Session session, final ViewGroup list) {
+        ClassLoader loader = list.getClass().getClassLoader();
+        if (loader == null) {
+            loader = ChatBubbleStyler.class.getClassLoader();
+        }
+        if (loader == null) {
+            return;
+        }
+        try {
+            final Class<?> iface = Class.forName(
+                    "androidx.recyclerview.widget.RecyclerView$OnChildAttachStateChangeListener",
+                    false, loader);
+            Object proxy = Proxy.newProxyInstance(
+                    iface.getClassLoader() != null ? iface.getClassLoader() : loader,
+                    new Class<?>[]{iface},
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            if (args != null && args.length > 0
+                                    && args[0] instanceof View) {
+                                View row = (View) args[0];
+                                if ("onChildViewAttachedToWindow".equals(method.getName())) {
+                                    session.eventsAttached++;
+                                    markRow(session, row, true);
+                                } else if ("onChildViewDetachedFromWindow".equals(method.getName())) {
+                                    session.dirtyRows.remove(row);
+                                    session.pendingRows.remove(row);
+                                    session.forcedRows.remove(row);
+                                }
+                            }
+                            return null;
+                        }
+                    });
+            Method add = list.getClass().getMethod(
+                    "addOnChildAttachStateChangeListener", iface);
+            add.invoke(list, proxy);
+            session.childListenerProxy = proxy;
+            session.childListenerInterface = iface;
+        } catch (Throwable ignored) {
+            // The 3s resync and the pre-draw pending pass still cover this.
+        }
+        try {
+            final Class<?> iface = Class.forName(
+                    "androidx.recyclerview.widget.RecyclerView$OnScrollListener",
+                    false, loader);
+            Object proxy = Proxy.newProxyInstance(
+                    iface.getClassLoader() != null ? iface.getClassLoader() : loader,
+                    new Class<?>[]{iface},
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) {
+                            String name = method.getName();
+                            if ("onScrolled".equals(name)) {
+                                session.scrollMarks++;
+                                invalidateAppliedBubbles();
+                                markBuffer(session, list);
+                            } else if ("onScrollStateChanged".equals(name)) {
+                                invalidateAppliedBubbles();
+                                markBuffer(session, list);
+                            }
+                            return null;
+                        }
+                    });
+            Method add = list.getClass().getMethod("addOnScrollListener", iface);
+            add.invoke(list, proxy);
+            session.scrollListenerProxy = proxy;
+            session.scrollListenerInterface = iface;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void removeRecyclerListener(ViewGroup list, String methodName,
+                                               Class<?> iface, Object proxy) {
+        if (list == null || iface == null || proxy == null) {
+            return;
+        }
+        try {
+            list.getClass().getMethod(methodName, iface).invoke(list, proxy);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void markBuffer(Session session, ViewGroup list) {
+        if (session == null || list == null) {
+            return;
+        }
+        try {
+            Object manager = list.getClass().getMethod("getLayoutManager").invoke(list);
+            if (manager == null) {
+                markAttached(session, false);
+                return;
+            }
+            int first = visiblePosition(manager, "findFirstVisibleItemPosition");
+            int last = visiblePosition(manager, "findLastVisibleItemPosition");
+            if (first < 0 || last < 0) {
+                markAttached(session, false);
+                return;
+            }
+            int start = Math.max(0, first - 2);
+            int end = last + 2;
+            for (int position = start; position <= end; position++) {
+                if (position >= session.lastFirst && position <= session.lastLast) {
+                    continue;
+                }
+                Object found = manager.getClass()
+                        .getMethod("findViewByPosition", int.class)
+                        .invoke(manager, position);
+                if (found instanceof View) {
+                    markRow(session, (View) found, false);
+                }
+            }
+            session.lastFirst = first;
+            session.lastLast = last;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int visiblePosition(Object manager, String method) {
+        try {
+            Object value = manager.getClass().getMethod(method).invoke(manager);
+            return value instanceof Integer ? (Integer) value : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static void promotePending(Session session) {
+        if (session == null || session.pendingRows.isEmpty()) {
+            return;
+        }
+        for (View row : new ArrayList<>(session.pendingRows.keySet())) {
+            if (row != null && row.isAttachedToWindow()) {
+                markRow(session, row, true);
+            }
+        }
+    }
+
+    private static void cleanupSession(Session session) {
+        if (session == null) {
+            return;
+        }
+        if (session.poller != null) {
+            session.handler.removeCallbacks(session.poller);
+        }
+        session.handler.removeCallbacksAndMessages(null);
+        unbindList(session);
+        if (session.decor != null) {
+            ViewTreeObserver observer = session.decor.getViewTreeObserver();
+            if (observer.isAlive()) {
+                if (session.globalLayout != null) {
+                    observer.removeOnGlobalLayoutListener(session.globalLayout);
+                }
+                if (session.preDraw != null) {
+                    observer.removeOnPreDrawListener(session.preDraw);
+                }
+                if (session.scrollChanged != null) {
+                    observer.removeOnScrollChangedListener(session.scrollChanged);
+                }
+            }
+        }
+        session.decor = null;
+    }
+
+    static void markRowDirty(View row, Context context) {
+        if (row == null) {
+            return;
+        }
+        try {
+            android.app.Activity activity = activityOf(context);
+            if (activity == null) {
+                return;
+            }
+            Session session = SESSIONS.get(activity);
+            if (session != null) {
+                session.eventsFromBind++;
+                markRow(session, row, true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static android.app.Activity activityOf(Context context) {
+        Context current = context;
+        while (current instanceof ContextWrapper) {
+            if (current instanceof android.app.Activity) {
+                return (android.app.Activity) current;
+            }
+            current = ((ContextWrapper) current).getBaseContext();
+        }
+        return current instanceof android.app.Activity
+                ? (android.app.Activity) current : null;
+    }
+
+    private static void markRow(Session session, View row, boolean force) {
+        if (session == null || row == null) {
+            return;
+        }
+        session.eventsEnqueued++;
+        if (force) {
+            session.eventsForced++;
+        } else {
+            session.eventsSoft++;
+        }
+        if (!row.isAttachedToWindow()) {
+            // RecyclerView prefetches/binds items before attaching them. Keep
+            // them here so scrolling them in needs no 3s fallback round.
+            session.pendingRows.put(row, Boolean.TRUE);
+            session.eventsPending++;
+            if (force) {
+                session.forcedRows.put(row, Boolean.TRUE);
+            }
+            return;
+        }
+        session.pendingRows.remove(row);
+        session.dirtyRows.put(row, Boolean.TRUE);
+        if (force) {
+            session.forcedRows.put(row, Boolean.TRUE);
+        }
+    }
+
+    private static void markAttached(Session session, boolean force) {
+        if (session == null || session.list == null) {
+            return;
+        }
+        for (int i = 0; i < session.list.getChildCount(); i++) {
+            markRow(session, session.list.getChildAt(i), force);
+        }
+    }
+
+    private static void flushSession(Session session, boolean forceAll) {
+        if (session == null || session.dirtyRows.isEmpty()) {
+            return;
+        }
+        if (session.activity.isFinishing() || session.activity.isDestroyed()) {
+            return;
+        }
+        ArrayList<View> rows = new ArrayList<>(session.dirtyRows.keySet());
+        for (View row : rows) {
+            session.dirtyRows.remove(row);
+            boolean force = forceAll || session.forcedRows.remove(row) != null;
+            if (row == null) {
+                session.eventsDropped++;
+                continue;
+            }
+            if (!row.isAttachedToWindow()) {
+                // Keep the mark instead of dropping it; a prefetched row can
+                // become attached a frame later.
+                session.pendingRows.put(row, Boolean.TRUE);
+                session.eventsPending++;
+                if (force) {
+                    session.forcedRows.put(row, Boolean.TRUE);
+                }
+                continue;
+            }
+            try {
+                styleItem(row, session.activity, force);
+                session.eventsConsumed++;
+            } catch (Throwable throwable) {
+                session.eventsFailed++;
+                STYLE_SIGNATURES.remove(row);
+                android.util.Log.w("WeChatGlass", "styleItem failed class="
+                        + row.getClass().getName() + " " + throwable, throwable);
+            }
+        }
     }
 
     static void force(TextView text) {
@@ -406,9 +856,7 @@ final class ChatBubbleStyler {
     static void detach(android.app.Activity activity) {
         if (activity != null) {
             Session session = SESSIONS.remove(activity);
-            if (session != null && session.poller != null) {
-                session.handler.removeCallbacks(session.poller);
-            }
+            cleanupSession(session);
         }
         restoreOriginalViews();
         updateActive();
@@ -485,6 +933,13 @@ final class ChatBubbleStyler {
         OUR_BUBBLES.clear();
         DIAGNOSTIC_SNAPSHOTS.clear();
         APPLIED_DIAGNOSTICS.clear();
+        VOICE_CHROME_LOGGED.clear();
+        MEDIA_TREE_DUMPED.clear();
+        for (View row : new ArrayList<>(VOICE_PREDRAW.keySet())) {
+            removeVoicePredraw(row);
+        }
+        VOICE_PREDRAW.clear();
+        STYLE_SIGNATURES.clear();
         diagnosticItemsLogged = 0;
     }
 
@@ -497,7 +952,7 @@ final class ChatBubbleStyler {
         return luminance > 0.6 ? 0xFF1A1A1A : 0xFFFFFFFF;
     }
 
-    private static void styleItem(View item, Context context) {
+    private static void styleItem(View item, Context context, boolean force) {
         if (item == null) {
             return;
         }
@@ -506,12 +961,36 @@ final class ChatBubbleStyler {
         if (!bubbleStyleOn) {
             return;
         }
-        boolean roundAvatarOn = HookConfig.roundAvatarEnabled(context);
-        boolean mediaBubbleOn = HookConfig.mediaBubbleEnabled(context);
+        String styleSignature = styleConfigEpoch + "|" + treeSignature(item, 0);
+        if (!force && styleSignature.equals(STYLE_SIGNATURES.get(item))) {
+            return;
+        }
+        STYLE_SIGNATURES.put(item, styleSignature);
+        if ("1".equals(prop("debug.wxglass.media.tree"))) {
+            String treeSignature = treeSignature(item, 0);
+            if (!treeSignature.equals(MEDIA_TREE_DUMPED.put(item, treeSignature))) {
+                dumpMediaTree(item, 0);
+            }
+        }
+        boolean roundAvatarOn = cachedRoundAvatarEnabled;
         // Sticker messages do not necessarily contain text, so apply their
         // visual treatment before looking for a text-bubble target.
         roundStickers(item, context, 0);
         View avatar = findAvatar(item);
+        clearSenderNameBubbles(item, item, avatar, 0);
+        boolean voicePresent = containsVoiceVisual(item, avatar, 0);
+        boolean transcript = containsVoiceTranslation(item, 0);
+        // Also detect the voice bubble when a live transcript exists: the
+        // transcript and the voice bubble are separate views in that row.
+        View nativeVoiceEarly = findNativeVoiceBubble(item, 0);
+        boolean voiceRow = voicePresent || transcript || nativeVoiceEarly != null;
+        if (VOICE_PREDRAW.containsKey(item) && !voiceRow) {
+            removeVoicePredraw(item);
+        }
+        // Voice messages have no image/text target but are ordinary message
+        // bubbles, so include them even when the media/emoji bubble switch is
+        // off.
+        boolean mediaBubbleOn = cachedMediaBubbleEnabled || voicePresent;
         if (roundAvatarOn) {
             roundChatAvatars(item, avatar);
         } else {
@@ -523,6 +1002,20 @@ final class ChatBubbleStyler {
         QuoteRecord quote = quoteForItem(item, avatar, context);
         if (quote != null && styleQuoteBubble(quote, item, avatar, context)) {
             return;
+        }
+        // Plain voice messages (no live transcript) use a TextView voice bubble
+        // with the speaker icon as a compound drawable; the ChattingRecord
+        // detection does not see this layout, so style it as media here.
+        if (nativeVoiceEarly != null) {
+            styleMediaBubble(nativeVoiceEarly, item, avatar, context);
+            clearVoiceAnimationBackgrounds(item, 0);
+            ensureVoicePredraw(item, avatar);
+            updateMessageTime(item, nativeVoiceEarly, avatar, context);
+            if (!transcript) {
+                return;
+            }
+            // Voice + transcript: keep going so the transcript card keeps its
+            // own glass bubble too.
         }
         if (target == null || target.getWidth() <= 0 || target.getHeight() <= 0
                 || target.getVisibility() != View.VISIBLE) {
@@ -581,6 +1074,7 @@ final class ChatBubbleStyler {
         if (bubble == null) {
             bubble = item.findViewById(Ui.wechatId(context, "bkj", ID_BKJ));
         }
+        clearLegacyGroupBubbles(item, target, bubble, avatar);
         String simpleFailure = bubble == null ? "bubble-missing"
                 : bubble == item ? "bubble-is-row"
                 : simpleBubbleFailure(item, bubble, target, avatar);
@@ -648,6 +1142,7 @@ final class ChatBubbleStyler {
         }
         remember(bubble);
         bubble.setBackground(shape);
+        OUR_BUBBLES.put(bubble, Boolean.TRUE);
         if (bubbleGlass) {
             ensureGlassLoop(bubble);
         }
@@ -738,14 +1233,13 @@ final class ChatBubbleStyler {
             removeMessageTime(item);
             return;
         }
-        int bindingSignature = messageBindingSignature(item);
+        int bindingSignature = MessageTimeResolver.bindingSignature(item);
         long now = android.os.SystemClock.uptimeMillis();
         CachedMessageTime cached = MESSAGE_TIME_CACHE.get(item);
         if (cached == null || cached.bindingSignature != bindingSignature
                 || now - cached.scannedAt > 30000L) {
-            TimeSearch scanned = new TimeSearch();
-            collectMvvmViewModels(item, scanned, 0);
-            collectMessageTime(item, scanned);
+            MessageTimeResolver.TimeSearch scanned = new MessageTimeResolver.TimeSearch();
+            MessageTimeResolver.scanItem(item, scanned);
             cached = new CachedMessageTime();
             cached.bindingSignature = bindingSignature;
             cached.scannedAt = now;
@@ -757,7 +1251,7 @@ final class ChatBubbleStyler {
             MESSAGE_TIME_CACHE.put(item, cached);
         }
         if (cached.millis <= 0) {
-            TimeSearch missing = new TimeSearch();
+            MessageTimeResolver.TimeSearch missing = new MessageTimeResolver.TimeSearch();
             missing.objectsVisited = cached.objectsVisited;
             missing.modelPaths.addAll(cached.modelPaths);
             missing.timeFields.addAll(cached.timeFields);
@@ -866,14 +1360,19 @@ final class ChatBubbleStyler {
                 + ":binding=" + bindingSignature;
         if (!source.equals(MESSAGE_TIME_SOURCES.get(item))) {
             MESSAGE_TIME_SOURCES.put(item, source);
-            android.util.Log.i("WeChatGlass", "CB time source=" + source
-                    + " row=" + item.getClass().getName()
-                    + " label=" + label.getWidth() + "x" + label.getHeight());
+            if (verboseDiagnostics) {
+                android.util.Log.i("WeChatGlass", "CB time source=" + source
+                        + " row=" + item.getClass().getName()
+                        + " label=" + label.getWidth() + "x" + label.getHeight());
+            }
         }
     }
 
     private static void logMissingMessageTime(View item, View anchor,
-                                              TimeSearch search) {
+                                              MessageTimeResolver.TimeSearch search) {
+        if (!verboseDiagnostics) {
+            return;
+        }
         StringBuilder models = new StringBuilder();
         for (int i = 0; i < search.modelPaths.size(); i++) {
             if (i > 0) models.append('|');
@@ -890,81 +1389,8 @@ final class ChatBubbleStyler {
                 + ",models=" + models + ",timeFields=" + fields;
         if (!signature.equals(TIME_DIAGNOSTICS.get(item))) {
             TIME_DIAGNOSTICS.put(item, signature);
-            android.util.Log.i("WeChatGlass", "CB time missing " + signature);
-        }
-    }
-
-    /** Cheaply detects RecyclerView rebinding without traversing model fields. */
-    private static int messageBindingSignature(View root) {
-        if (root == null) {
-            return 0;
-        }
-        long signature = 0x9e3779b97f4a7c15L;
-        ArrayList<View> pending = new ArrayList<>();
-        pending.add(root);
-        int visited = 0;
-        while (!pending.isEmpty() && visited < 256) {
-            View view = pending.remove(pending.size() - 1);
-            visited++;
-            signature = signature * 31 + view.getId();
-            signature = signature * 31 + view.getClass().getName().hashCode();
-            signature = signature * 31 + System.identityHashCode(view.getTag());
-            if (view instanceof TextView) {
-                CharSequence text = ((TextView) view).getText();
-                signature = signature * 31 + (text == null ? 0 : text.hashCode());
-            }
-            Class<?> type = view.getClass();
-            while (type != null && type != Object.class
-                    && !"com.tencent.mm.mvvm.MvvmView".equals(type.getName())) {
-                type = type.getSuperclass();
-            }
-            if (type != null && type != Object.class) {
-                try {
-                    Object model = view.getClass().getMethod("getViewModel").invoke(view);
-                    signature = signature * 31 + System.identityHashCode(model);
-                } catch (Throwable ignored) {
-                }
-            }
-            if (view instanceof ViewGroup) {
-                ViewGroup group = (ViewGroup) view;
-                signature = signature * 31 + group.getChildCount();
-                for (int i = group.getChildCount() - 1; i >= 0; i--) {
-                    pending.add(group.getChildAt(i));
-                }
-            }
-        }
-        signature = signature * 31 + visited;
-        return (int) (signature ^ (signature >>> 32));
-    }
-
-    private static void collectMvvmViewModels(View view, TimeSearch search, int depth) {
-        if (view == null || depth > 18
-                || search.objectsVisited >= MAX_TIME_GRAPH_OBJECTS) {
-            return;
-        }
-        Class<?> cursor = view.getClass();
-        boolean mvvmView = false;
-        while (cursor != null && cursor != Object.class) {
-            if ("com.tencent.mm.mvvm.MvvmView".equals(cursor.getName())) {
-                mvvmView = true;
-                break;
-            }
-            cursor = cursor.getSuperclass();
-        }
-        if (mvvmView) {
-            try {
-                Object model = view.getClass().getMethod("getViewModel").invoke(view);
-                if (model != null) {
-                    scanTimeObject(model, search, 0,
-                            "viewModel:" + view.getClass().getName(), true);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                collectMvvmViewModels(group.getChildAt(i), search, depth + 1);
+            if (verboseDiagnostics) {
+                android.util.Log.i("WeChatGlass", "CB time missing " + signature);
             }
         }
     }
@@ -1039,234 +1465,6 @@ final class ChatBubbleStyler {
                 Locale.getDefault()).format(new Date(millis));
     }
 
-    private static void collectMessageTime(View item, TimeSearch search) {
-        collectTimeFromView(item, search, 0);
-        View current = item;
-        View recyclerChild = item;
-        while (current != null) {
-            if (isRecyclerViewObject(current)) {
-                try {
-                    java.lang.reflect.Method getHolder = current.getClass().getMethod(
-                            "getChildViewHolder", View.class);
-                    Object holder = getHolder.invoke(current, recyclerChild);
-                    scanTimeObject(holder, search, 0, "holder", true);
-                } catch (Throwable ignored) {
-                }
-                break;
-            }
-            View parent = current.getParent() instanceof View
-                    ? (View) current.getParent() : null;
-            if (parent == null) {
-                break;
-            }
-            recyclerChild = current;
-            current = parent;
-        }
-    }
-
-    private static boolean isRecyclerViewObject(View view) {
-        Class<?> type = view == null ? null : view.getClass();
-        while (type != null && type != Object.class) {
-            if ("androidx.recyclerview.widget.RecyclerView".equals(type.getName())) {
-                return true;
-            }
-            type = type.getSuperclass();
-        }
-        return false;
-    }
-
-    private static void collectTimeFromView(View view, TimeSearch search, int depth) {
-        if (view == null || depth > 16 || search.objectsVisited >= MAX_TIME_GRAPH_OBJECTS) {
-            return;
-        }
-        scanTimeObject(view.getTag(), search, 0, "view.tag", true);
-        scanTimeObject(view, search, 0, "view." + view.getClass().getName(), true);
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                collectTimeFromView(group.getChildAt(i), search, depth + 1);
-            }
-        }
-    }
-
-    private static void scanTimeObject(Object value, TimeSearch search, int depth,
-                                       String path, boolean root) {
-        if (value == null || depth > 8 || search.objectsVisited >= MAX_TIME_GRAPH_OBJECTS) {
-            return;
-        }
-        if (value instanceof Number) {
-            search.consider(((Number) value).longValue(), depth, path);
-            return;
-        }
-        if (value instanceof Date) {
-            search.consider(((Date) value).getTime(), depth, path);
-            return;
-        }
-        if (value instanceof Calendar) {
-            search.consider(((Calendar) value).getTimeInMillis(), depth, path);
-            return;
-        }
-        Class<?> type = value.getClass();
-        if (type.isPrimitive() || value instanceof CharSequence || value instanceof Boolean
-                || value instanceof Character || value instanceof Enum
-                || value instanceof Class || value instanceof Context
-                || value instanceof android.graphics.drawable.Drawable
-                || value instanceof View && !root) {
-            return;
-        }
-        if (search.seen.put(value, Boolean.TRUE) != null) {
-            return;
-        }
-        search.objectsVisited++;
-        if (type.isArray()) {
-            int length = Math.min(Array.getLength(value), 24);
-            for (int i = 0; i < length; i++) {
-                scanTimeObject(Array.get(value, i), search, depth + 1,
-                        path + "[" + i + "]", false);
-            }
-            return;
-        }
-        if (value instanceof Iterable) {
-            int count = 0;
-            for (Object entry : (Iterable<?>) value) {
-                if (count >= 24) break;
-                scanTimeObject(entry, search, depth + 1, path + "[]", false);
-                count++;
-            }
-            return;
-        }
-        if (value instanceof java.util.Map) {
-            int count = 0;
-            for (Object entry : ((java.util.Map<?, ?>) value).values()) {
-                if (count >= 24) break;
-                scanTimeObject(entry, search, depth + 1, path + "{}", false);
-                count++;
-            }
-            return;
-        }
-        String className = type.getName();
-        boolean supportedClass = isApplicationModelClass(className)
-                || className.startsWith("androidx.recyclerview.widget.RecyclerView$");
-        if (!supportedClass && !root) {
-            return;
-        }
-        if (supportedClass && search.modelPaths.size() < 16) {
-            String modelPath = path + "<" + className + ">";
-            if (!search.modelPaths.contains(modelPath)) {
-                search.modelPaths.add(modelPath);
-            }
-        }
-        scanTimestampGetters(value, search, depth, path);
-        Class<?> cursor = type;
-        int fieldCount = 0;
-        while (cursor != null && cursor != Object.class && fieldCount < 48
-                && search.objectsVisited < MAX_TIME_GRAPH_OBJECTS) {
-            String ownerName = cursor.getName();
-            if (!(isApplicationModelClass(ownerName)
-                    || ownerName.startsWith("androidx.recyclerview.widget.RecyclerView$"))) {
-                break;
-            }
-            Field[] fields;
-            try {
-                fields = cursor.getDeclaredFields();
-            } catch (Throwable ignored) {
-                break;
-            }
-            ArrayList<Field> orderedFields = new ArrayList<>();
-            Collections.addAll(orderedFields, fields);
-            Collections.sort(orderedFields, new Comparator<Field>() {
-                @Override
-                public int compare(Field left, Field right) {
-                    return fieldScanPriority(right) - fieldScanPriority(left);
-                }
-            });
-            for (Field field : orderedFields) {
-                if (fieldCount++ >= 48 || Modifier.isStatic(field.getModifiers())) continue;
-                try {
-                    field.setAccessible(true);
-                    Object child = field.get(value);
-                    String childPath = path + "." + field.getName();
-                    if (child instanceof Number) {
-                        search.consider(((Number) child).longValue(), depth + 1, childPath);
-                    } else if (child instanceof Date) {
-                        search.consider(((Date) child).getTime(), depth + 1, childPath);
-                    } else if (child instanceof Calendar) {
-                        search.consider(((Calendar) child).getTimeInMillis(), depth + 1, childPath);
-                    } else {
-                        scanTimeObject(child, search, depth + 1, childPath, false);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            cursor = cursor.getSuperclass();
-        }
-    }
-
-    private static boolean isApplicationModelClass(String name) {
-        return name != null && !name.startsWith("java.")
-                && !name.startsWith("javax.") && !name.startsWith("android.")
-                && !name.startsWith("androidx.") && !name.startsWith("kotlin.")
-                && !name.startsWith("kotlinx.") && !name.startsWith("dalvik.")
-                && !name.startsWith("sun.") && !name.startsWith("org.");
-    }
-
-    private static int fieldScanPriority(Field field) {
-        String name = field.getName().toLowerCase(Locale.ROOT);
-        String type = field.getType().getName().toLowerCase(Locale.ROOT);
-        int score = 0;
-        if (name.contains("create") || name.contains("send") || name.contains("time")) score += 12;
-        if (name.contains("msg") || name.contains("message") || name.contains("item")
-                || name.contains("data") || name.contains("model") || name.contains("info")
-                || name.contains("param") || name.contains("record")) score += 5;
-        if (type.contains("storage.e9") || type.contains("msginfo")
-                || type.contains("ym5.") || type.contains("fo5.")) score += 12;
-        if (type.contains("context") || type.contains("activity")
-                || type.contains("manager") || type.contains("controller")) score -= 12;
-        return score;
-    }
-
-    private static void scanTimestampGetters(Object value, TimeSearch search,
-                                             int depth, String path) {
-        String[] names = {"getCreateTime", "getMsgTime", "getSendTime", "getTimestamp"};
-        for (String name : names) {
-            try {
-                java.lang.reflect.Method method = value.getClass().getMethod(name);
-                if (method.getParameterTypes().length != 0) continue;
-                Class<?> resultType = method.getReturnType();
-                if (resultType != long.class && resultType != Long.class
-                        && resultType != int.class && resultType != Integer.class
-                        && !Date.class.isAssignableFrom(resultType)) continue;
-                Object result = method.invoke(value);
-                if (result instanceof Number) {
-                    search.consider(((Number) result).longValue(), depth + 1,
-                            path + "." + name + "()");
-                } else if (result instanceof Date) {
-                    search.consider(((Date) result).getTime(), depth + 1,
-                            path + "." + name + "()");
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private static long normalizeTimestamp(long value) {
-        long now = System.currentTimeMillis();
-        long lowerSeconds = 946684800L;
-        long upperSeconds = now / 1000L + 86400L;
-        if (value >= lowerSeconds && value <= upperSeconds) {
-            return value * 1000L;
-        }
-        long lowerMillis = 946684800000L;
-        long upperMillis = now + 86400000L;
-        if (value >= lowerMillis && value <= upperMillis) {
-            return value;
-        }
-        if (value >= lowerMillis * 1000L && value <= upperMillis * 1000L) {
-            return value / 1000L;
-        }
-        return 0L;
-    }
-
     /**
      * Emit bounded, text-free diagnostics for the live message objects. The
      * poller runs every 600 ms, so identical view trees are logged only once.
@@ -1274,6 +1472,9 @@ final class ChatBubbleStyler {
     private static void logRuntimeDetection(View item, View avatar, View target,
                                             View bubble, View card, String branch,
                                             Context context, boolean explainCards) {
+        if (!verboseDiagnostics) {
+            return;
+        }
         ArrayList<String> views = new ArrayList<>();
         collectDiagnosticViews(item, avatar, target, bubble, card, 0, views);
         String summary = "branch=" + branch
@@ -1344,6 +1545,9 @@ final class ChatBubbleStyler {
     private static void logCardCandidateReasons(View item, View view, View avatar,
                                                 View target, Context context,
                                                 int depth, int[] logged) {
+        if (!verboseDiagnostics) {
+            return;
+        }
         if (view == null || depth > 18 || logged[0] >= MAX_DIAGNOSTIC_CANDIDATES
                 || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
             return;
@@ -1410,8 +1614,34 @@ final class ChatBubbleStyler {
                 + view.getWidth() + "x" + view.getHeight();
     }
 
+    /**
+     * The avatar is a ChattingAvatarImageView inside a small MaskLayout that
+     * also contains its own ImageView as a sibling. Excluding only the avatar
+     * view leaves that sibling image looking like message media, which made
+     * every group text row look like a media row. Exclude the whole
+     * avatar-sized host subtree instead.
+     */
+    private static boolean isAvatarChrome(View view, View avatar) {
+        if (view == null || avatar == null) {
+            return false;
+        }
+        if (view == avatar || isDescendantOf(view, avatar)) {
+            return true;
+        }
+        View host = avatar.getParent() instanceof View ? (View) avatar.getParent() : null;
+        if (host == null) {
+            return false;
+        }
+        if (view == host || isDescendantOf(view, host)) {
+            int slack = dp(12f);
+            return host.getWidth() <= avatar.getWidth() + slack
+                    && host.getHeight() <= avatar.getHeight() + slack;
+        }
+        return false;
+    }
+
     private static boolean containsDiagnosticMedia(View view, View avatar, int depth) {
-        if (view == null || view == avatar || isDescendantOf(view, avatar) || depth > 18
+        if (view == null || isAvatarChrome(view, avatar) || depth > 18
                 || isOurBubble(view)
                 || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
             return false;
@@ -1420,7 +1650,8 @@ final class ChatBubbleStyler {
                 && (view instanceof android.widget.ImageView
                 || view instanceof android.view.SurfaceView
                 || view instanceof android.view.TextureView
-                || isStickerView(view))) {
+                || isStickerView(view)
+                || isVoiceMessageVisual(view))) {
             return true;
         }
         if (view instanceof ViewGroup) {
@@ -1500,10 +1731,19 @@ final class ChatBubbleStyler {
         return best != null ? best : fallback != null ? fallback : visual;
     }
 
+    private static boolean isTextLikeVisual(View view) {
+        if (view == null) {
+            return false;
+        }
+        String name = view.getClass().getName();
+        return name.contains("MMNeat7extView") || name.contains("NeatTextView")
+                || name.contains("X2CTextView") || name.contains("MMTextView");
+    }
+
     private static void findLargestMediaVisual(View view, View avatar,
                                                Context context, int depth,
                                                View[] best, long[] bestArea) {
-        if (view == null || view == avatar || isDescendantOf(view, avatar) || depth > 20
+        if (view == null || isAvatarChrome(view, avatar) || depth > 20
                 || isOurBubble(view)
                 || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
             return;
@@ -1521,7 +1761,11 @@ final class ChatBubbleStyler {
                         && height >= M3Theme.dp(context, 56f);
             } else if (isStickerView(view)) {
                 mediaVisual = true;
-            } else if (!(view instanceof ViewGroup) && !(view instanceof TextView)
+            } else if (isVoiceMessageVisual(view)) {
+                mediaVisual = width >= M3Theme.dp(context, 48f)
+                        && height >= M3Theme.dp(context, 32f);
+            } else if (!isTextLikeVisual(view)
+                    && !(view instanceof ViewGroup) && !(view instanceof TextView)
                     && width >= M3Theme.dp(context, 120f)
                     && height >= M3Theme.dp(context, 72f)) {
                 mediaVisual = true;
@@ -1608,6 +1852,9 @@ final class ChatBubbleStyler {
 
     /** Log object identity and geometry only; never inspect or emit chat text. */
     private static void logAvatarObjectChain(View item, View avatar) {
+        if (!verboseDiagnostics) {
+            return;
+        }
         View current = avatar;
         int depth = 0;
         while (current != null && depth < 10) {
@@ -1773,10 +2020,12 @@ final class ChatBubbleStyler {
                 }
             }
             if (firstClip) {
-                android.util.Log.i("WeChatGlass", "CB rounded sticker "
-                        + (panelThumbnails ? "panel " : "message ")
-                        + view.getClass().getName() + " " + view.getWidth()
+                if (verboseDiagnostics) {
+                    android.util.Log.i("WeChatGlass", "CB rounded sticker "
+                            + (panelThumbnails ? "panel " : "message ")
+                            + view.getClass().getName() + " " + view.getWidth()
                         + "x" + view.getHeight() + " drawable=" + roundedByDrawable);
+                }
             }
         }
         if (view instanceof ViewGroup) {
@@ -1812,6 +2061,41 @@ final class ChatBubbleStyler {
                 || name.contains("EmojiImageView")
                 || name.contains("EmojiView")
                 || name.contains("GifImageView");
+    }
+
+    /**
+     * Voice messages use a dedicated ChattingRecordMvvmView wrapper. Their
+     * duration text is the only text child, so the generic text-target search
+     * either misses them or bubbles the duration alone.
+     */
+    private static boolean isVoiceMessageVisual(View view) {
+        if (view == null || view.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        String name = view.getClass().getName();
+        return name.contains("ChattingRecordMvvmView")
+                || name.contains("ChattingRecordView")
+                || name.contains("ChattingVoiceView");
+    }
+
+    private static boolean containsVoiceVisual(View view, View avatar, int depth) {
+        if (view == null || view == avatar || isDescendantOf(view, avatar)
+                || depth > 20 || view.getVisibility() != View.VISIBLE
+                || view.getAlpha() <= 0f) {
+            return false;
+        }
+        if (isVoiceMessageVisual(view) && view.getWidth() > 0 && view.getHeight() > 0) {
+            return true;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (containsVoiceVisual(group.getChildAt(i), avatar, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The deepest sticker view under {@code view}, or {@code view} itself. */
@@ -1903,9 +2187,11 @@ final class ChatBubbleStyler {
 
     private static View findBubbleTarget(View view, View item, View avatar,
                                         Context context, View best, int bestScore) {
-        if (view == null || avatar == null) {
-            // No avatar means this row is a system notice (recall, time, 拍一拍…),
-            // never a message bubble.
+        if (view == null || (avatar == null
+                && !AntiRevokeHook.isRetainedRecallRow(item))) {
+            // No avatar normally means a system notice (recall, time, 拍一拍…).
+            // A retained anti-revoke row is the exception: WeChat may strip its
+            // avatar while the original message content is still there.
             return best;
         }
         boolean neat = view.getClass().getName().contains("MMNeat7extView")
@@ -1956,20 +2242,35 @@ final class ChatBubbleStyler {
      */
     /** True when {@code group} holds the sender name next to the content view. */
     private static boolean containsSenderName(ViewGroup group, View target) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child == target || !(child instanceof TextView)) {
-                continue;
-            }
-            if (isSenderNameLabel((TextView) child)) {
-                return true;
+        return containsSenderNameDeep(group, target, 0);
+    }
+
+    private static boolean containsSenderNameDeep(View view, View target, int depth) {
+        if (view == null || view == target || depth > 10
+                || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
+            return false;
+        }
+        if (view instanceof TextView && isSenderNameLabel((TextView) view)) {
+            return true;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (containsSenderNameDeep(group.getChildAt(i), target, depth + 1)) {
+                    return true;
+                }
             }
         }
         return false;
     }
     private static boolean isSenderNameLabel(TextView candidate) {
         String own = candidate.getClass().getName();
-        if (own.contains("MMNeat7extView") || own.contains("NeatTextView")) {
+        if (candidate.getId() == ID_SENDER_NAME) {
+            return true;
+        }
+        if (own.contains("MMNeat7extView") || own.contains("NeatTextView")
+                || own.contains("AnimImageView") || own.contains("ProgressBar")
+                || own.contains("ChattingItemTranslate")) {
             return false;
         }
         android.view.ViewParent parent = candidate.getParent();
@@ -2158,6 +2459,31 @@ final class ChatBubbleStyler {
         shape.setGlass(bubbleGlass, bubbleGlassTint);
         shape.setGlassTintColor(bubbleGlassTintColor);
         clearAncestorBubbleBackgrounds(card, item, avatar);
+        // Voice messages with a live transcript are one rich card. Their native
+        // voice bubble is a 9-patch background on a TextView that also carries
+        // the speaker icon as a compound drawable; strip that background so it
+        // does not show through the glass card.
+        if (containsVoiceTranslation(card, 0)) {
+            View voiceBubble = findNativeVoiceBubble(card, 0);
+            if (voiceBubble != null) {
+                if (voiceBubble.getBackground() != null) {
+                    remember(voiceBubble);
+                    voiceBubble.setBackground(null);
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 21) {
+                    voiceBubble.setBackgroundTintList(null);
+                }
+                if (verboseDiagnostics && VOICE_CHROME_LOGGED.put(card, Boolean.TRUE) == null) {
+                    android.util.Log.i("WeChatGlass", "VOICE rich bubble="
+                            + objectName(voiceBubble) + " card=" + objectName(card));
+                }
+            }
+            // The transcript is a separate native card with its own 9-patch
+            // bubble; remove that background too so only the glass card paints.
+            clearVoiceTranslationBackgrounds(card, 0);
+            clearVoiceAnimationBackgrounds(card, 0);
+            ensureVoicePredraw(item, avatar);
+        }
         BubbleDrawable previous = APPLIED.get(card);
         boolean alreadyApplied = previous != null && card.getBackground() == previous
                 && previous.matches(color, radius, tail, outgoing, bubbleTail)
@@ -2166,6 +2492,7 @@ final class ChatBubbleStyler {
         if (!alreadyApplied) {
             remember(card);
             card.setBackground(shape);
+            OUR_BUBBLES.put(card, Boolean.TRUE);
             if (bubbleGlass) {
                 ensureGlassLoop(card);
             }
@@ -2186,6 +2513,203 @@ final class ChatBubbleStyler {
         applyCardTheme(card, card, avatar, textTarget, color, textColor, 0);
         styleRedPacketCard(card);
         logAppliedSurface("card", card);
+    }
+
+    /** True for the voice-transcript card (the voice row's transcript child). */
+    private static boolean containsVoiceTranslation(View view, int depth) {
+        if (view == null || depth > 12) {
+            return false;
+        }
+        if (view.getClass().getName().contains("ChattingItemTranslate")) {
+            return true;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (containsVoiceTranslation(group.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Event-driven guard for voice rows: pre-draw fires before the playback
+     * animation view is drawn, so its native 9-patch never reaches the screen.
+     */
+    private static void ensureVoicePredraw(final View item, final View avatar) {
+        if (item == null || VOICE_PREDRAW.containsKey(item)) {
+            return;
+        }
+        android.view.ViewTreeObserver.OnPreDrawListener listener =
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        if (!isVoiceRow(item, avatar)) {
+                            removeVoicePredraw(item);
+                            return true;
+                        }
+                        clearVoiceAnimationBackgrounds(item, 0);
+                        clearVoiceTranslationBackgrounds(item, 0);
+                        return true;
+                    }
+                };
+        VOICE_PREDRAW.put(item, listener);
+        item.getViewTreeObserver().addOnPreDrawListener(listener);
+    }
+
+    private static void removeVoicePredraw(View item) {
+        if (item == null) {
+            return;
+        }
+        android.view.ViewTreeObserver.OnPreDrawListener listener =
+                VOICE_PREDRAW.remove(item);
+        if (listener == null) {
+            return;
+        }
+        try {
+            item.getViewTreeObserver().removeOnPreDrawListener(listener);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isVoiceRow(View item, View avatar) {
+        return containsVoiceVisual(item, avatar, 0)
+                || containsVoiceTranslation(item, 0)
+                || hasVoiceCompoundText(item, 0);
+    }
+
+    private static boolean hasVoiceCompoundText(View view, int depth) {
+        if (view == null || depth > 12) {
+            return false;
+        }
+        if (view instanceof TextView) {
+            for (android.graphics.drawable.Drawable drawable
+                    : ((TextView) view).getCompoundDrawables()) {
+                if (drawable != null) {
+                    return true;
+                }
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasVoiceCompoundText(group.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * WeChat's voice playback view (AnimImageView) paints its own 9-patch
+     * background when it becomes visible. Clear it on every pass; its animated
+     * speaker drawable is a compound drawable and stays untouched.
+     */
+    private static void clearVoiceAnimationBackgrounds(View view, int depth) {
+        if (view == null || depth > 12) {
+            return;
+        }
+        if (view.getClass().getName().contains("AnimImageView")
+                && !isOurBubble(view) && view.getBackground() != null) {
+            remember(view);
+            view.setBackground(null);
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                view.setBackgroundTintList(null);
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearVoiceAnimationBackgrounds(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    /** The voice duration sits next to the bubble TextView as a text sibling. */
+    private static boolean hasTextSibling(View view) {
+        if (!(view.getParent() instanceof ViewGroup)) {
+            return false;
+        }
+        ViewGroup parent = (ViewGroup) view.getParent();
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View sibling = parent.getChildAt(i);
+            if (sibling == view || !(sibling instanceof TextView)) {
+                continue;
+            }
+            CharSequence text = ((TextView) sibling).getText();
+            if (text != null && text.length() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Removes the native 9-patch bubbles on the voice transcript card. */
+    private static void clearVoiceTranslationBackgrounds(View view, int depth) {
+        if (view == null || depth > 12) {
+            return;
+        }
+        if (view.getClass().getName().contains("ChattingItemTranslate")
+                && !isOurBubble(view) && view.getBackground() != null) {
+            remember(view);
+            view.setBackground(null);
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                view.setBackgroundTintList(null);
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearVoiceTranslationBackgrounds(group.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
+    /**
+     * The native voice bubble: a TextView with a background and a compound
+     * drawable (the speaker icon). The transcript's text view has no drawable.
+     */
+    private static View findNativeVoiceBubble(View view, int depth) {
+        if (view == null || depth > 12) {
+            return null;
+        }
+        // R.id.brp is the voice duration/bubble TextView in both the incoming
+        // (vv) and outgoing (xe) voice layouts. Detecting it by id is stable
+        // even when WeChat moves the speaker icon to AnimImageView during
+        // playback or has already cleared the native 9-patch.
+        if (view instanceof TextView && view.getId() == ID_VOICE_BUBBLE
+                && view.getVisibility() == View.VISIBLE
+                && view.getWidth() > 0 && view.getHeight() > 0) {
+            return view;
+        }
+        if (view instanceof TextView && view.getVisibility() == View.VISIBLE
+                && view.getBackground() != null) {
+            android.graphics.drawable.Drawable[] drawables =
+                    ((TextView) view).getCompoundDrawables();
+            boolean hasIcon = false;
+            for (android.graphics.drawable.Drawable drawable : drawables) {
+                if (drawable != null) {
+                    hasIcon = true;
+                    break;
+                }
+            }
+            if (hasIcon && hasTextSibling(view)) {
+                return view;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findNativeVoiceBubble(group.getChildAt(i), depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -2410,7 +2934,7 @@ final class ChatBubbleStyler {
 
     /** Diagnostic: prints a rich card's object tree once, to locate its icon. */
     private static void dumpRichCardTree(View root, int depth) {
-        if (root == null || depth > 5) {
+        if (!verboseDiagnostics || root == null || depth > 5) {
             return;
         }
         if (depth == 0) {
@@ -2615,6 +3139,7 @@ final class ChatBubbleStyler {
         if (!already) {
             remember(outer);
             outer.setBackground(shape);
+            OUR_BUBBLES.put(outer, Boolean.TRUE);
             if (bubbleGlass) {
                 ensureGlassLoop(outer);
             }
@@ -2686,6 +3211,85 @@ final class ChatBubbleStyler {
         }
     }
 
+    /** Removes one of our bubbles and puts the view's native state back. */
+    private static void restoreOurBubble(View view) {
+        if (view == null) {
+            return;
+        }
+        APPLIED.remove(view);
+        OUR_BUBBLES.remove(view);
+        ViewState original = ORIGINAL.remove(view);
+        boolean restored = false;
+        if (original != null) {
+            try {
+                original.restore(view);
+                restored = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!restored) {
+            try {
+                view.setBackground(null);
+                if (android.os.Build.VERSION.SDK_INT >= 21) {
+                    view.setBackgroundTintList(null);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Group chats wrap the sender nickname and the message in nested
+     * containers. Earlier passes could bubble that outer wrapper (the name is
+     * then painted inside the bubble and the real content keeps its native
+     * 9-patch). When the proper inner bubble is resolved, remove any of our
+     * bubbles on its ancestors and on the nickname itself.
+     */
+    private static void clearLegacyGroupBubbles(View item, View target, View bubble,
+                                                View avatar) {
+        if (item == null || target == null) {
+            return;
+        }
+        View current = target;
+        while (current != null && current != item) {
+            if (current != bubble && current != avatar
+                    && !isDescendantOf(avatar, current) && isOurBubble(current)) {
+                restoreOurBubble(current);
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        clearSenderNameBubbles(item, item, avatar, 0);
+    }
+
+    /**
+     * The nickname and the content live in nested containers. A nickname must
+     * never carry our bubble, and any wrapper that contains it must not either.
+     */
+    private static void clearSenderNameBubbles(View view, View item, View avatar,
+                                               int depth) {
+        if (view == null || view == avatar || depth > 18
+                || view.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (view instanceof TextView && view.getId() == ID_SENDER_NAME) {
+            View current = view;
+            while (current != null && current != item) {
+                if (current != avatar && isOurBubble(current)) {
+                    restoreOurBubble(current);
+                }
+                current = current.getParent() instanceof View
+                        ? (View) current.getParent() : null;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearSenderNameBubbles(group.getChildAt(i), item, avatar, depth + 1);
+            }
+        }
+    }
+
     private static void clearAncestorBubbleBackgrounds(View bubble, View item,
                                                        View avatar) {
         if (bubble == null || item == null || avatar == null) {
@@ -2695,7 +3299,8 @@ final class ChatBubbleStyler {
                 ? (View) bubble.getParent() : null;
         int depth = 0;
         while (current != null && current != item && depth++ < 18) {
-            if (!isDescendantOf(avatar, current) && current.getBackground() != null) {
+            if (!isDescendantOf(avatar, current) && !isOurBubble(current)
+                    && current.getBackground() != null) {
                 remember(current);
                 current.setBackground(null);
             }
@@ -2810,6 +3415,34 @@ final class ChatBubbleStyler {
         shape.setGlass(bubbleGlass, bubbleGlassTint);
         shape.setGlassTintColor(bubbleGlassTintColor);
         clearMediaVisualBackgrounds(media, media, avatar, context, 0);
+        boolean voiceMedia = containsVoiceVisual(media, avatar, 0);
+        boolean voiceRow = voiceMedia || containsVoiceVisual(item, avatar, 0);
+        if (voiceMedia) {
+            // Voice rows often carry WeChat's own rounded background on a
+            // child holder rather than on the ImageView-like visual. Strip the
+            // whole voice subtree so the native bubble does not show through.
+            clearVoiceChromeBackgrounds(media, avatar, 0);
+        }
+        if (voiceRow) {
+            // The native voice bubble is a 9-patch background on
+            // ChattingRecordMvvmView in some layouts and on an inner holder in
+            // others. Clear from the actual voice visual in both directions,
+            // and do not depend on an avatar being present.
+            View voice = findVoiceVisual(item, avatar, 0);
+            if (voice != null) {
+                clearVoiceChromeBackgrounds(voice, avatar, 0);
+                clearVoiceAncestorBackgrounds(voice, item, avatar);
+            } else {
+                clearVoiceAncestorBackgrounds(media, item, avatar);
+            }
+            clearVoiceAnimationBackgrounds(item, 0);
+            ensureVoicePredraw(item, avatar);
+            if (verboseDiagnostics && VOICE_CHROME_LOGGED.put(media, Boolean.TRUE) == null) {
+                android.util.Log.i("WeChatGlass", "VOICE chrome media="
+                        + objectName(media) + " voice=" + objectName(voice)
+                        + " avatar=" + objectName(avatar));
+            }
+        }
         clearAncestorBubbleBackgrounds(media, item, avatar);
         // roundStickers re-enables clipToOutline every pass; it clips the grown
         // bubble (and the tail above the media) back to the media's bounds, so it
@@ -2834,6 +3467,7 @@ final class ChatBubbleStyler {
         }
         remember(media);
         media.setBackground(shape);
+        OUR_BUBBLES.put(media, Boolean.TRUE);
         if (bubbleGlass) {
             ensureGlassLoop(media);
         }
@@ -2901,7 +3535,9 @@ final class ChatBubbleStyler {
     private static final WeakHashMap<View, Boolean> OUR_BUBBLES = new WeakHashMap<>();
 
     private static boolean isOurBubble(View view) {
-        return view != null && OUR_BUBBLES.containsKey(view);
+        return view != null
+                && (OUR_BUBBLES.containsKey(view)
+                || view.getBackground() instanceof BubbleDrawable);
     }
 
     private static String prop(String key) {
@@ -2913,6 +3549,24 @@ final class ChatBubbleStyler {
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    /** Cheap structure signature so a recycled row is re-dumped when re-bound. */
+    private static String treeSignature(View view, int depth) {
+        if (view == null || depth > 3) {
+            return "";
+        }
+        StringBuilder signature = new StringBuilder();
+        signature.append(view.getClass().getName()).append(':')
+                .append(view.getId()).append(':')
+                .append(view.getWidth()).append('x').append(view.getHeight()).append(';');
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                signature.append(treeSignature(group.getChildAt(i), depth + 1));
+            }
+        }
+        return signature.toString();
     }
 
     /** Full subtree dump of a message row, gated by debug.wxglass.media.tree=1. */
@@ -2995,6 +3649,117 @@ final class ChatBubbleStyler {
         }
     }
 
+    /**
+     * Remove the native voice-message chrome below the selected bubble
+     * container. The speaker icon keeps its drawable; only view backgrounds
+     * (WeChat's rounded voice bubble) are cleared.
+     */
+    private static void clearVoiceChromeBackgrounds(View view, View avatar, int depth) {
+        if (view == null || view == avatar || depth > 18
+                || isDescendantOf(view, avatar)) {
+            return;
+        }
+        if (!isOurBubble(view) && view.getBackground() != null) {
+            remember(view);
+            view.setBackground(null);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearVoiceChromeBackgrounds(group.getChildAt(i), avatar, depth + 1);
+            }
+        }
+    }
+
+    /** First visible ChattingRecord/ChattingVoice visual inside the row. */
+    private static View findVoiceVisual(View view, View avatar, int depth) {
+        if (view == null || view == avatar || depth > 20
+                || isDescendantOf(view, avatar)
+                || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) {
+            return null;
+        }
+        if (isVoiceMessageVisual(view) && view.getWidth() > 0 && view.getHeight() > 0) {
+            return view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findVoiceVisual(group.getChildAt(i), avatar, depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Clears native voice backgrounds above the voice visual, up to the row. */
+    private static void clearVoiceAncestorBackgrounds(View voice, View item, View avatar) {
+        if (voice == null || item == null) {
+            return;
+        }
+        View current = voice.getParent() instanceof View ? (View) voice.getParent() : null;
+        int guard = 0;
+        while (current != null && current != item && guard++ < 18) {
+            if (!isDescendantOf(current, avatar) && !isOurBubble(current)
+                    && current.getBackground() != null) {
+                remember(current);
+                current.setBackground(null);
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+    }
+
+    /**
+     * The custom bubble view currently applied to this row's message. Usually an
+     * ancestor of the content; for media it can be a descendant instead, so fall
+     * back to the largest applied bubble in the row.
+     */
+    static View appliedBubbleFor(View row, View anchor) {
+        if (row == null) {
+            return null;
+        }
+        View current = anchor;
+        while (current != null) {
+            if (APPLIED.containsKey(current)) {
+                return current;
+            }
+            if (current == row) {
+                break;
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        View best = null;
+        long bestArea = 0;
+        java.util.ArrayDeque<View> stack = new java.util.ArrayDeque<>();
+        stack.push(row);
+        while (!stack.isEmpty()) {
+            View view = stack.pop();
+            if (APPLIED.containsKey(view)) {
+                long area = (long) view.getWidth() * view.getHeight();
+                if (area > bestArea) {
+                    best = view;
+                    bestArea = area;
+                }
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    stack.push(group.getChildAt(i));
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Visual outset of an applied bubble, so callers can measure its real edge. */
+    static float appliedOutsetX(View bubble) {
+        BubbleDrawable drawable = bubble == null ? null : APPLIED.get(bubble);
+        return drawable == null ? 0f : drawable.outsetX();
+    }
+
     private static boolean isMediaVisual(View view, Context context) {
         if (isOurBubble(view)) {
             return false;
@@ -3017,7 +3782,7 @@ final class ChatBubbleStyler {
     }
 
     private static void logAppliedSurface(String kind, View view) {
-        if (view == null) {
+        if (!verboseDiagnostics || view == null) {
             return;
         }
         android.graphics.drawable.Drawable background = view.getBackground();

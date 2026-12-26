@@ -659,7 +659,7 @@ private static void hookHomeBottomTab(ClassLoader cl) {
     private static long lastBarReviveLog;
 
     /** Diagnostic: prints who is re-showing the native top bar. */
-    private static void logBarRevive() {
+    private static void logBarRevive(View view) {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastBarReviveLog < 1500L) {
             return;
@@ -667,6 +667,7 @@ private static void hookHomeBottomTab(ClassLoader cl) {
         lastBarReviveLog = now;
         android.util.Log.i("WeChatGlassBar",
                 "ActionBarContainer -> VISIBLE", new Throwable("bar-revive"));
+        HomeGlassHook.logBarReviveState(view);
     }
 
     private static void hookExactBarVisibility(final ClassLoader cl) {
@@ -682,7 +683,7 @@ private static void hookHomeBottomTab(ClassLoader cl) {
                     if (isLauncherContext(view.getContext())
                             && !HomeGlassHook.isEmbeddedChatActive(view.getContext())
                             && !HomeGlassHook.isNativeBarAllowed(view.getContext())) {
-                        logBarRevive();
+                        logBarRevive(view);
                         param.args[0] = View.GONE;
                     }
                 } catch (Throwable ignored) {

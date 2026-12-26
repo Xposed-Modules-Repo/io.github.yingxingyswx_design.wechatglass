@@ -24,6 +24,7 @@ final class AboutPageView extends ScrollView {
             "https://github.com/Xposed-Modules-Repo/io.github.yingxingyswx_design.wechatglass/issues";
     private static final String TELEGRAM_URL = "https://t.me/+FFsi7Ust7Oc4MWQx";
     private static final String QQ_GROUP = "2154041285";
+    private static final String DEV_QQ_GROUP = "1033099951";
 
     private final Activity activity;
 
@@ -140,6 +141,12 @@ final class AboutPageView extends ScrollView {
         addLinkRow(community, "加入 Telegram 讨论群", "点击加入 Telegram 讨论群",
                 () -> openUrl(TELEGRAM_URL));
         root.addView(community, new LinearLayout.LayoutParams(-1, -2));
+
+        root.addView(section("加入我们\n纯AI编程也可以"));
+        LinearLayout joinUs = card();
+        addLinkRow(joinUs, "加入开发QQ群", "群号：1033099951",
+                () -> openQqGroup(DEV_QQ_GROUP));
+        root.addView(joinUs, new LinearLayout.LayoutParams(-1, -2));
 
         root.addView(section("主要维护者"));
         LinearLayout maintainers = card();

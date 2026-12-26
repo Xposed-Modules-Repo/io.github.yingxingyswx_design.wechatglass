@@ -167,19 +167,18 @@ final class HomeConversationFilter {
         try {
             Object adapter = de.robv.android.xposed.XposedHelpers
                     .callMethod(list, "getAdapter");
-            if (!nativeAttachLogged) {
-                nativeAttachLogged = true;
-                Object ds = adapter == null ? null
-                        : readField(adapter, NATIVE_DATA_SOURCE_FIELD);
-                android.util.Log.i("WeChatGlass", "HL native attach list="
-                        + list.getClass().getName() + " adapter="
-                        + (adapter == null ? "null" : adapter.getClass().getName())
-                        + " ds=" + (ds == null ? "null" : ds.getClass().getName()));
-            }
             if (adapter == null) {
                 return;
             }
-            Object dataSource = readField(adapter, NATIVE_DATA_SOURCE_FIELD);
+            Object dataSource = adapterDataSource(adapter);
+            if (!nativeAttachLogged) {
+                nativeAttachLogged = true;
+                android.util.Log.i("WeChatGlass", "HL native attach list="
+                        + list.getClass().getName() + " adapter="
+                        + adapter.getClass().getName()
+                        + " ds=" + (dataSource == null
+                                ? "null" : dataSource.getClass().getName()));
+            }
             if (!isNativeDataSource(dataSource)) {
                 return;
             }
@@ -208,7 +207,58 @@ final class HomeConversationFilter {
             return false;
         }
         String name = dataSource.getClass().getName();
-        return "oq5.l".equals(name) || "eu5.m".equals(name);
+        if ("oq5.l".equals(name) || "eu5.m".equals(name)) {
+            return true;
+        }
+        // The two known classes are just subclasses of the hooked data-source
+        // bases. Accept any subclass so a differently-obfuscated 8.0.81 build
+        // still gets the filter instead of silently falling back to native.
+        for (Class<?> type = dataSource.getClass(); type != null;
+                type = type.getSuperclass()) {
+            String current = type.getName();
+            if ("zt5.e".equals(current) || "iq5.e".equals(current)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Finds the data source despite field-name drift. The known builds expose
+     * it as {@code M}; an unknown 8.0.81 build may rename it.
+     */
+    private static Object adapterDataSource(Object adapter) {
+        if (adapter == null) {
+            return null;
+        }
+        Object direct = readField(adapter, NATIVE_DATA_SOURCE_FIELD);
+        if (isNativeDataSource(direct)) {
+            return direct;
+        }
+        for (Class<?> type = adapter.getClass(); type != null
+                && type != Object.class; type = type.getSuperclass()) {
+            Field[] fields;
+            try {
+                fields = type.getDeclaredFields();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            for (Field field : fields) {
+                if (Modifier.isStatic(field.getModifiers())
+                        || field.getType().isPrimitive()) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(adapter);
+                    if (isNativeDataSource(value)) {
+                        return value;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return direct;
     }
 
     /**
@@ -294,16 +344,51 @@ final class HomeConversationFilter {
                     break;
                 }
             }
-            if (conv != null) {
-                for (String method : new String[]{"f1", "e1"}) {
-                    Object talker = de.robv.android.xposed.XposedHelpers
-                            .callMethod(conv, method);
-                    if (talker instanceof String) {
-                        return (String) talker;
+            String talker = conversationTalker(conv);
+            if (talker != null) {
+                return talker;
+            }
+        } catch (Throwable ignored) {
+        }
+        // Field-name drift fallback: find a field that behaves like the
+        // conversation model (exposes e1()/f1() returning the talker).
+        try {
+            for (Class<?> type = item.getClass(); type != null
+                    && type != Object.class; type = type.getSuperclass()) {
+                for (Field field : type.getDeclaredFields()) {
+                    if (Modifier.isStatic(field.getModifiers())
+                            || field.getType().isPrimitive()) {
+                        continue;
+                    }
+                    field.setAccessible(true);
+                    Object value = field.get(item);
+                    if (value == null || value instanceof String) {
+                        continue;
+                    }
+                    String talker = conversationTalker(value);
+                    if (talker != null && !talker.isEmpty()) {
+                        return talker;
                     }
                 }
             }
         } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String conversationTalker(Object conv) {
+        if (conv == null) {
+            return null;
+        }
+        for (String method : new String[]{"f1", "e1"}) {
+            try {
+                Object talker = de.robv.android.xposed.XposedHelpers
+                        .callMethod(conv, method);
+                if (talker instanceof String) {
+                    return (String) talker;
+                }
+            } catch (Throwable ignored) {
+            }
         }
         return null;
     }
@@ -557,7 +642,9 @@ final class HomeConversationFilter {
     /** 群聊：普通群、折叠群聊入口。 */
     static boolean isGroup(String talker) {
         String t = talker.toLowerCase(Locale.ROOT);
-        return t.endsWith("@chatroom") || t.equals("@placeholder_foldgroup");
+        return t.endsWith("@chatroom")
+                || t.endsWith("@im.chatroom")
+                || t.equals("@placeholder_foldgroup");
     }
 
     /**

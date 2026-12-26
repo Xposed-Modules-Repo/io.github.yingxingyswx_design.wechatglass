@@ -32,6 +32,7 @@ final class DebugPanelView extends LinearLayout {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final M3Switch modeSwitch;
+    private final M3Switch cliSwitch;
     private final M3Switch textSwitch;
     private final TextView[] durationChips = new TextView[DURATIONS.length];
     private final Button wechatButton;
@@ -50,6 +51,9 @@ final class DebugPanelView extends LinearLayout {
         activity = findActivity(context);
         prefs = DebugConfig.prefs(context);
         debugEnabled = DebugConfig.debugMode(context);
+        if (!debugEnabled && DebugConfig.wechatCliEnabled(context)) {
+            prefs.edit().putBoolean(DebugConfig.KEY_DEBUG_WECHAT_CLI, false).commit();
+        }
         setOrientation(VERTICAL);
         setBackground(null);
 
@@ -67,6 +71,13 @@ final class DebugPanelView extends LinearLayout {
                 "默认关闭；开启后自动启用微信内部全量日志，需重启微信才能完整生效。",
                 modeSwitch);
         modeSwitch.setOnClickListener(v -> onModeClicked());
+
+        cliSwitch = new M3Switch(context);
+        cliSwitch.setCheckedNoAnim(DebugConfig.wechatCliEnabled(context));
+        addSwitchRow(card, "微信调试CLI接口",
+                "默认关闭；需先开启微信调试模式。开启后可通过 adb / PC 命令接口调用微信调试功能。",
+                cliSwitch);
+        cliSwitch.setOnClickListener(v -> onCliSwitchClicked());
 
         addDurationRow(card);
         card.addView(text(
@@ -109,9 +120,11 @@ final class DebugPanelView extends LinearLayout {
         if (modeSwitch.isChecked()) {
             modeSwitch.setCheckedNoAnim(false);
             debugEnabled = false;
+            cliSwitch.setCheckedNoAnim(false);
             prefs.edit()
                     .putBoolean(DebugConfig.KEY_DEBUG_MODE, false)
                     .putBoolean(DebugConfig.KEY_DEBUG_XLOG, false)
+                    .putBoolean(DebugConfig.KEY_DEBUG_WECHAT_CLI, false)
                     .commit();
             DebugConfig.syncDebugProp(getContext());
             DebugConfig.sendDebugConfig(getContext());
@@ -133,6 +146,17 @@ final class DebugPanelView extends LinearLayout {
                     updateEnabled();
                     toast("已自动开启微信内部全量日志；重启微信后生效");
                 });
+    }
+
+    private void onCliSwitchClicked() {
+        if (!debugEnabled) {
+            cliSwitch.setCheckedNoAnim(false);
+            toast("请先开启微信调试模式");
+            return;
+        }
+        boolean on = !cliSwitch.isChecked();
+        cliSwitch.setCheckedNoAnim(on);
+        prefs.edit().putBoolean(DebugConfig.KEY_DEBUG_WECHAT_CLI, on).commit();
     }
 
     @Override
@@ -400,6 +424,7 @@ final class DebugPanelView extends LinearLayout {
 
     private void updateEnabled() {
         boolean enabled = debugEnabled;
+        applyGated(cliSwitch, enabled);
         applyGated(textSwitch, enabled);
         for (TextView chip : durationChips) {
             if (chip != null) {

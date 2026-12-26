@@ -32,7 +32,9 @@ final class BubbleDrawable extends Drawable {
     private final int color;
     private final Path body = new Path();
     private final Path tail = new Path();
+    private final Path combined = new Path();
     private final RectF rect = new RectF();
+    private final RectF outerRect = new RectF();
     private final float[] radii = new float[8];
     private final float radius;
     private final float tailSize;
@@ -125,6 +127,15 @@ final class BubbleDrawable extends Drawable {
         return color;
     }
 
+    /** How far this bubble paints outside its view bounds on each axis. */
+    float outsetX() {
+        return outsetX;
+    }
+
+    float outsetY() {
+        return outsetY;
+    }
+
     @Override
     public void draw(Canvas canvas) {
         Rect b = getBounds();
@@ -196,8 +207,25 @@ final class BubbleDrawable extends Drawable {
             tail.lineTo(rect.left, top + tailHeight);
         }
         tail.close();
-        // Draw the tail first and the body over its base. This avoids relying
-        // on Path.op(), which can return an empty path on vendor renderers.
+        // The glass fill has to cover the tail too. A union keeps the body and
+        // tail as one clipped shape, so the blur/rim follow the actual bubble
+        // silhouette instead of leaving a solid-colour tail on a glass body.
+        if (glass && anchor != null) {
+            outerRect.set(left, top, right, bottom);
+            combined.reset();
+            boolean united = false;
+            try {
+                united = combined.op(body, tail, Path.Op.UNION)
+                        && !combined.isEmpty();
+            } catch (Throwable ignored) {
+            }
+            if (united && drawGlassShape(canvas, combined, outerRect)) {
+                return;
+            }
+        }
+        // Solid fallback: draw the tail first and the body over its base. This
+        // avoids relying on Path.op(), which can return an empty path on vendor
+        // renderers.
         canvas.drawPath(tail, paint);
         if (drawGlassShape(canvas, body, rect)) {
             return;

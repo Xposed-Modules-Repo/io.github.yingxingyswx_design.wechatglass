@@ -19,13 +19,30 @@ final class M3PageHost {
     private static final int TAG_PINNED = 0x7e0a0001;
 
     private final Activity activity;
-    private final View pager;
+    private View pager;
     private final M3PageBase[] pages = new M3PageBase[4];
     private int current = -1;
+    /** Only the newest show() request may keep a retry chain alive. */
+    private int requestId;
 
     M3PageHost(Activity activity, View pager) {
         this.activity = activity;
         this.pager = pager;
+    }
+
+    /** WeChat can replace the LauncherUI pager when a native page rebuilds. */
+    void setPager(View newPager) {
+        if (newPager == null || newPager == pager) {
+            return;
+        }
+        if (HookConfig.debugModeEnabled(activity)) {
+            android.util.Log.i(TAG, "MD pager rebind old="
+                    + Integer.toHexString(System.identityHashCode(pager))
+                    + " new=" + Integer.toHexString(System.identityHashCode(newPager)));
+        }
+        pager = newPager;
+        current = -1;
+        requestId++;
     }
 
     /** Called on every tab change; also retries until the page is populated. */
@@ -33,6 +50,7 @@ final class M3PageHost {
         if (pager == null || activity == null) {
             return;
         }
+        final int id = ++requestId;
         // The three pages are part of the Material Design experiment: with the
         // switch off, WeChat's own pages must stay untouched.
         if (HookConfig.nativeList(activity)) {
@@ -50,7 +68,7 @@ final class M3PageHost {
             return;
         }
         if (!mount(tab)) {
-            retry(tab, 0);
+            retry(tab, 0, id);
         }
     }
 
@@ -62,16 +80,16 @@ final class M3PageHost {
         }
     }
 
-    private void retry(final int tab, final int attempt) {
-        if (attempt > 24 || current != tab) {
+    private void retry(final int tab, final int attempt, final int id) {
+        if (attempt > 24 || current != tab || id != requestId) {
             return;
         }
         activity.getWindow().getDecorView().postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (current == tab) {
+                if (current == tab && id == requestId) {
                     if (!mount(tab)) {
-                        retry(tab, attempt + 1);
+                        retry(tab, attempt + 1, id);
                     }
                 }
             }
@@ -81,6 +99,7 @@ final class M3PageHost {
     private boolean mount(int tab) {
         View root = pageRoot(tab);
         if (root == null) {
+            logMount(tab, null, null, null, pages[tab], false, false);
             return false;
         }
         View nativeList = findList(root);
@@ -93,12 +112,14 @@ final class M3PageHost {
         } else if (nativeList != null && nativeList.getParent() instanceof ViewGroup) {
             container = (ViewGroup) nativeList.getParent();
         } else {
+            logMount(tab, root, nativeList, null, pages[tab], false, false);
             return false;
         }
         M3PageBase page = pages[tab];
         if (page == null) {
             page = create(tab);
             if (page == null) {
+                logMount(tab, root, nativeList, container, null, false, false);
                 return false;
             }
             pages[tab] = page;
@@ -116,10 +137,33 @@ final class M3PageHost {
         page.setVisibility(View.VISIBLE);
         page.bringToFront();
         pinToPageTop(page, root);
-        if (nativeList == null) {
-            return false;
+        boolean refreshed = nativeList != null && refresh(tab, root);
+        boolean intact = page.getParent() == container
+                && page.isAttachedToWindow()
+                && root.isAttachedToWindow()
+                && container.isAttachedToWindow()
+                && page.getVisibility() == View.VISIBLE;
+        logMount(tab, root, nativeList, container, page, refreshed, intact);
+        return refreshed && intact;
+    }
+
+    private void logMount(int tab, View root, View list, View container,
+                          M3PageBase page, boolean refreshed, boolean intact) {
+        if (!HookConfig.debugModeEnabled(activity)) {
+            return;
         }
-        return refresh(tab, root);
+        android.util.Log.i(TAG, "MD_MOUNT tab=" + tab
+                + " refreshed=" + refreshed
+                + " intact=" + intact
+                + " pager=" + Integer.toHexString(System.identityHashCode(pager))
+                + " root=" + Integer.toHexString(System.identityHashCode(root))
+                + " list=" + Integer.toHexString(System.identityHashCode(list))
+                + " container=" + Integer.toHexString(System.identityHashCode(container))
+                + " page=" + Integer.toHexString(System.identityHashCode(page))
+                + " pageParent=" + Integer.toHexString(System.identityHashCode(
+                        page == null ? null : page.getParent()))
+                + " pageAttached=" + (page != null && page.isAttachedToWindow())
+                + " rootAttached=" + (root != null && root.isAttachedToWindow()));
     }
 
     /**
@@ -189,11 +233,7 @@ final class M3PageHost {
     private boolean refresh(int tab, View root) {
         M3PageBase page = pages[tab];
         if (page instanceof M3GridPage) {
-            boolean ok = ((M3GridPage) page).bind(root);
-            if (!ok) {
-                retry(tab, 0);
-            }
-            return ok;
+            return ((M3GridPage) page).bind(root);
         }
         if (page instanceof M3ContactsPage) {
             ((M3ContactsPage) page).refresh(root);

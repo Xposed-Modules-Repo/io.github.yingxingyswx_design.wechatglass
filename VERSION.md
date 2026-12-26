@@ -1,3 +1,94 @@
+# 微信NewUI v1.4.6
+
+- versionCode：`146`
+- versionName：`1.4.6`
+- Release tag：`v1.4.6`（个人原仓 / 个人镜像）；`146-1.4.6`（Xposed 模块仓）
+- 更新属性：**不可跳过更新**
+- APK：`wechat-glass-1.4.6.apk`
+- 源码：`wechat-glass-1.4.6-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+- 发布形态：**正式版**
+
+## 1.4.6 变更
+
+修复了大量bug并增加了调试功能CLI模式
+
+此次更新不可跳过
+
+# 微信NewUI v1.4.6.b4
+
+- versionCode：`146`
+- versionName：`1.4.6.b4`
+- Release tag：未发布（本地测试版，不发布 release）
+- 更新属性：本地测试
+- APK：`wechat-glass-1.4.6.b4.apk`
+- 源码：`wechat-glass-1.4.6.b4-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+- 发布形态：**本地 Beta 测试版**（未发布）
+
+## 1.4.6.b4 变更
+
+- 修复 Material Design 模式下「我 → 服务 → 返回」后落到原生聊天页的问题：微信返回时不仅调用底栏 `setTo(0)`，还可能单独调用 Pager `setCurrentItem(0)`；现在在已有 Pager 拦截中同步保留原 Tab，避免底栏和 Pager 分裂。
+- `HomeGlassHook` 在 Tab 已更新但 Pager 尚未跟上时延后重同步，不再让 Pager 的旧强信号立即覆盖底栏；恢复任务会校验并纠正 `getCurrentItem()`，日志输出 `MD pager fix`。
+- `M3PageHost` 支持 Pager 引用重建、挂载完整性和附着状态校验，移除重复重试链；增加 `MD_MOUNT` / `MD pager rebind` / `MD resync` 诊断日志。
+- 保留 b3 的事件驱动兜底、语音气泡、群聊发送者昵称和原生媒体误判修复。
+- 未新增 Xposed Hook；继续使用已有 `LauncherUIBottomTabView.setTo` 和 Pager `setCurrentItem` 拦截。
+
+# 微信NewUI v1.4.6.b3
+
+- versionCode：`146`
+- versionName：`1.4.6.b3`
+- Release tag：未发布（本地测试版，不发布 release）
+- 更新属性：本地测试
+- APK：`wechat-glass-1.4.6.b3.apk`
+- 源码：`wechat-glass-1.4.6.b3-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+- 发布形态：**本地 Beta 测试版**（未发布）
+
+## 1.4.6.b3 变更
+
+- 事件驱动兜底明确为 3000ms，并把兜底改成当前已 attach 行的强制全量重刷；修复列表发现依赖编译期 `RecyclerView` 类型、在 Tinker ClassLoader 下 `instanceof` 静默失败导致兜底不执行的问题。列表改为通用 `ViewGroup` 发现和处理。
+- 增加预绑定缓冲区：未 attach 的绑定行进入 `pendingRows`，`OnPreDraw` 前提升并刷新；通过微信自身 ClassLoader 反射注册 attach / scroll 监听，滚动时保留上下 ±2 行缓冲。
+- 事件链路增加 `enqueued/forced/soft/bind/consumed/failed/dropped/pending/attach/scroll/resyncs` 计数，verbose 或 debug 模式下每 3 秒输出摘要；`styleItem` 异常不再吞掉。
+- 群聊气泡修复：按 `R.id.brc` 识别发送者昵称，`containsSenderName()` 改为递归检查；清理昵称自身及昵称外层容器上被误套的旧气泡并恢复原生状态。
+- 群聊文本误判修复：排除头像同尺寸宿主子树内除头像外的伴随 `ImageView`，并排除 `MMNeat7extView` / `NeatTextView` / `X2CTextView` / `MMTextView` 等文本型 View，避免长文本行被误判为媒体。
+- 语音消息修复：按反编译布局 `vv` / `xe` 中确认的 `R.id.brp` 识别语音气泡，即使带实时转写、播放中或原生 9-patch 已被清理也能定位；语音气泡与转写文本都套玻璃。
+- 大量 CB 诊断日志和 ChatGlassHook 布局 dump 改为模块 verbose 才输出，减少正常使用时的日志开销。
+
+# 微信NewUI v1.4.6.beta2
+
+- versionCode：`146`
+- versionName：`1.4.6.beta2`
+- Release tag：未发布（本地测试版，不发布 release）
+- 更新属性：本地测试
+- APK：`wechat-glass-1.4.6.beta2.apk`
+- 源码：`wechat-glass-1.4.6.beta2-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+- 发布形态：**本地 Beta 测试版**（未发布）
+
+## 1.4.6.beta2 变更
+
+- 聊天页气泡与玻璃刷新改为事件驱动：去掉 600ms 可见行轮询和 16ms 玻璃刷新循环；行绑定、RecyclerView 滚动/子视图进出、布局变化触发刷新，`OnPreDraw` 每帧前统一处理，可见范围上下 ±2 行缓冲；保留 5000ms 兜底轮询。
+- 增加配置快照缓存和样式签名缓存，减少逐行读取配置和重复样式计算。
+- 语音消息修复：正常语音消息套上液态玻璃气泡；带转文字语音去掉原生语音气泡及转文字原生绿色气泡；播放动画视图 `AnimImageView` 的原生 9-patch 背景在绘制前清理，避免播放瞬间闪烁；撤回标签移到液态玻璃外。
+- 防撤回保留的撤回消息正常显示：修复自定义文本 View（`NeatTextView`/`MMNeat7extView`）被误判为空内容导致整行隐藏的问题。
+- `ChatGlassHook` 去掉 600ms tick、250ms pill loop、150ms install 重试、1000ms/800ms footer 延时，改为布局/滚动事件驱动 + 5000ms 兜底。
+
+# 微信NewUI v1.4.6beta
+
+- versionCode：`146`
+- versionName：`1.4.6beta`
+- Release tag：未发布（本地测试版，不发布 release）
+- 更新属性：本地测试
+- APK：`wechat-glass-1.4.6beta.apk`
+- 源码：`wechat-glass-1.4.6beta-source.zip`
+- 作用域：仅 `com.tencent.mm`（微信）
+- 发布形态：**本地 Beta 测试版**（未发布）
+
+## 1.4.6beta 变更（进行中）
+
+- 保留 1.4.5 之后的本地改动（防撤回 / 语音气泡等仍在处理），仅提升版本标记为 `1.4.6beta` / versionCode `146`，用于本地测试包。
+
 # 微信NewUI v1.4.5
 
 - versionCode：`145`

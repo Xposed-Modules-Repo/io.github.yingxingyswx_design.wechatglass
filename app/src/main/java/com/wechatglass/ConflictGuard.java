@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 
 /**
@@ -23,6 +24,7 @@ final class ConflictGuard {
 
     private static final String[] LSPCTL_PATHS = {
             "/data/adb/ksu/bin/lspctl",
+            "/data/adb/ap/bin/lspctl",
             "/data/adb/modules/zygisk_lsposed/lspctl",
             "/data/adb/modules/riru_lsposed/lspctl",
             "/data/adb/modules/lsposed/lspctl",
@@ -179,13 +181,17 @@ final class ConflictGuard {
             script.append(' ').append(p);
         }
         script.append("; do if [ -x \"$p\" ]; then echo \"$p\"; fi; done");
+        script.append("; P=$(command -v lspctl 2>/dev/null); "
+                + "if [ -n \"$P\" ]; then echo \"$P\"; fi");
+        script.append("; find /data/adb -maxdepth 4 -type f -name lspctl "
+                + "2>/dev/null | head -5");
         String out = su(script.toString());
         if (out == null) {
             return null;
         }
         for (String line : out.split("\n")) {
             String path = line.trim();
-            if (!path.startsWith("/data/adb/")) {
+            if (!path.startsWith("/")) {
                 continue;
             }
             String modules = su(path + " module list");
@@ -201,24 +207,61 @@ final class ConflictGuard {
     }
 
     static String su(String command) {
+        return su(command, 8000L);
+    }
+
+    static String su(String command, long timeoutMs) {
         Process process = null;
         try {
             process = Runtime.getRuntime().exec(new String[]{"su", "-c", command});
-            StringBuilder out = new StringBuilder();
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                out.append(line).append('\n');
+            final StringBuilder out = new StringBuilder();
+            final StringBuilder err = new StringBuilder();
+            final int[] exit = new int[]{Integer.MIN_VALUE};
+            final Process running = process;
+            Thread outReader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    readStream(running.getInputStream(), out);
+                }
+            }, "wxglass-su-out");
+            Thread errReader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    readStream(running.getErrorStream(), err);
+                }
+            }, "wxglass-su-err");
+            Thread waiter = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        exit[0] = running.waitFor();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "wxglass-su-wait");
+            outReader.setDaemon(true);
+            errReader.setDaemon(true);
+            waiter.setDaemon(true);
+            // Drain stdout and stderr together; the old sequential read could
+            // deadlock when lspctl filled the stderr pipe.
+            outReader.start();
+            errReader.start();
+            waiter.start();
+            waiter.join(timeoutMs);
+            boolean finished = !waiter.isAlive();
+            if (!finished) {
+                running.destroy();
+                android.util.Log.w("WeChatGlass",
+                        "conflict su timeout [" + command + "]");
             }
-            BufferedReader err = new BufferedReader(
-                    new InputStreamReader(process.getErrorStream()));
-            while ((line = err.readLine()) != null) {
-                out.append(line).append('\n');
-            }
-            process.waitFor();
+            outReader.join(1000L);
+            errReader.join(1000L);
             String result = out.toString();
-            android.util.Log.i("WeChatGlass", "conflict su [" + command + "] => " + result);
+            if (err.length() > 0) {
+                result += err.toString();
+            }
+            android.util.Log.i("WeChatGlass", "conflict su [" + command
+                    + "] exit=" + exit[0] + " => " + result);
             return result;
         } catch (Throwable ignored) {
             return null;
@@ -226,6 +269,17 @@ final class ConflictGuard {
             if (process != null) {
                 process.destroy();
             }
+        }
+    }
+
+    private static void readStream(InputStream input, final StringBuilder target) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(input))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                target.append(line).append('\n');
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

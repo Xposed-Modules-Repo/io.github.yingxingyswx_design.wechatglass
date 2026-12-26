@@ -53,8 +53,14 @@ final class LogCapture {
         String detail;
     }
 
-    private static Result captureNow(Context context, boolean wechatMode, int seconds)
-            throws Exception {
+    private static final class CapturePlan {
+        String path;
+        String script;
+        int duration;
+    }
+
+    private static CapturePlan plan(Context context, boolean wechatMode,
+                                    int seconds, String prelude) {
         int duration = Math.max(5, Math.min(100, seconds));
         long now = System.currentTimeMillis();
         String wechatVersion = wechatVersion(context);
@@ -65,10 +71,47 @@ final class LogCapture {
                 + safeVersion + "_" + DebugConfig.stamp(now)
                 + "_" + duration + "s.log";
         String dir = downloadDir();
-        String path = dir + "/" + fileName;
+        CapturePlan plan = new CapturePlan();
+        plan.duration = duration;
+        plan.path = dir + "/" + fileName;
+        plan.script = buildScript(context, wechatMode, duration, dir, fileName,
+                moduleVersion, wechatVersion, now, prelude);
+        return plan;
+    }
 
-        String script = buildScript(context, wechatMode, duration, dir, fileName,
-                moduleVersion, wechatVersion, now);
+    /**
+     * Launches a root capture that is not tied to the App process and returns
+     * the expected file path. Used by the ADB/PC CLI interface.
+     */
+    static String startDetached(final Context context, final boolean wechatMode,
+                                final int seconds, final String prelude) {
+        final Context app = context.getApplicationContext();
+        try {
+            CapturePlan plan = plan(app, wechatMode, seconds,
+                    prelude == null ? "" : prelude);
+            android.util.Log.i("WeChatGlassLog",
+                    "detached capture start kind=" + (wechatMode ? "wechat" : "newUI")
+                            + " seconds=" + plan.duration + " path=" + plan.path);
+            ProcessBuilder builder = new ProcessBuilder("su", "-c", plan.script);
+            builder.redirectErrorStream(true);
+            Process process = builder.start();
+            try {
+                process.getOutputStream().close();
+            } catch (Throwable ignored) {
+            }
+            return plan.path;
+        } catch (Throwable throwable) {
+            android.util.Log.w("WeChatGlassLog", "detached capture failed", throwable);
+            return null;
+        }
+    }
+
+    private static Result captureNow(Context context, boolean wechatMode, int seconds)
+            throws Exception {
+        CapturePlan plan = plan(context, wechatMode, seconds, "");
+        int duration = plan.duration;
+        String path = plan.path;
+        String script = plan.script;
         android.util.Log.i("WeChatGlassLog",
                 "capture start kind=" + (wechatMode ? "wechat" : "newUI")
                         + " seconds=" + duration + " path=" + path);
@@ -134,10 +177,16 @@ final class LogCapture {
 
     private static String buildScript(Context context, boolean wechatMode, int seconds,
                                       String dir, String fileName, String moduleVersion,
-                                      String wechatVersion, long now) {
+                                      String wechatVersion, long now, String prelude) {
         String kind = wechatMode ? "wechat" : "newUI";
         StringBuilder s = new StringBuilder();
         s.append("if [ \"$(id -u)\" != \"0\" ]; then echo 'CAPTURE_FAIL:not-root'; exit 1; fi\n");
+        if (prelude != null && !prelude.isEmpty()) {
+            s.append(prelude);
+            if (!prelude.endsWith("\n")) {
+                s.append('\n');
+            }
+        }
         s.append("D=").append(shellQuote(dir)).append('\n');
         s.append("F=\"$D/").append(fileName).append("\"\n");
         s.append("mkdir -p \"$D\" 2>/dev/null\n");

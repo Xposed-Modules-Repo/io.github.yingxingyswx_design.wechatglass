@@ -25,6 +25,13 @@ final class PrerequisiteGuard {
     private static final String WECHAT = "com.tencent.mm";
     private static final String LSPOSED_DB =
             "/data/adb/lspd/config/modules_config.db";
+    private static final String[] LSPOSED_DB_PATHS = {
+            LSPOSED_DB,
+            "/data/adb/modules/zygisk_lsposed/config/modules_config.db",
+            "/data/adb/modules/riru_lsposed/config/modules_config.db",
+            "/data/adb/modules/lsposed/config/modules_config.db",
+            "/data/adb/lsposed/config/modules_config.db"
+    };
 
     static final class Status {
         boolean root;
@@ -119,6 +126,42 @@ final class PrerequisiteGuard {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             return probe;
         }
+        for (String path : LSPOSED_DB_PATHS) {
+            ScopeProbe attempt = probeDatabaseAt(path, dir);
+            if (attempt.checked) {
+                return attempt;
+            }
+        }
+        // Some root implementations or LSPosed forks mount the config at a
+        // different path than Magisk's /data/adb/lspd. Discover it instead of
+        // treating a missing hard-coded path as "no scope".
+        String found = ConflictGuard.su(
+                "find /data/adb -maxdepth 4 -name modules_config.db "
+                        + "2>/dev/null | head -10");
+        if (found != null) {
+            java.util.LinkedHashSet<String> discovered =
+                    new java.util.LinkedHashSet<>();
+            for (String line : found.split("\n")) {
+                String path = line.trim();
+                if (path.startsWith("/") && path.endsWith("modules_config.db")) {
+                    discovered.add(path);
+                }
+            }
+            for (String path : discovered) {
+                ScopeProbe attempt = probeDatabaseAt(path, dir);
+                if (attempt.checked) {
+                    return attempt;
+                }
+            }
+        }
+        android.util.Log.i("WeChatGlassPrereq",
+                "scope db unreadable after candidate scan");
+        return probe;
+    }
+
+    private static ScopeProbe probeDatabaseAt(String sourcePath, File dir) {
+        ScopeProbe probe = new ScopeProbe();
+        probe.source = "database";
         File dbFile = new File(dir, "modules_config.db");
         File walFile = new File(dir, "modules_config.db-wal");
         File shmFile = new File(dir, "modules_config.db-shm");
@@ -127,10 +170,13 @@ final class PrerequisiteGuard {
         deleteQuietly(walFile);
         deleteQuietly(shmFile);
         deleteQuietly(journalFile);
-        if (!copyRootFile(LSPOSED_DB, dbFile)) {
+        if (!copyRootFile(sourcePath, dbFile)) {
             return probe;
         }
-        copyRootFile(LSPOSED_DB + "-wal", walFile);
+        boolean walCopied = copyRootFile(sourcePath + "-wal", walFile);
+        android.util.Log.i("WeChatGlassPrereq",
+                "scope db copied path=" + sourcePath
+                        + " bytes=" + dbFile.length() + " wal=" + walCopied);
 
         SQLiteDatabase db = null;
         Cursor modules = null;
@@ -168,8 +214,15 @@ final class PrerequisiteGuard {
                     probe.users = sb.toString();
                 }
             }
+            android.util.Log.i("WeChatGlassPrereq",
+                    "scope db checked path=" + sourcePath
+                            + " enabled=" + probe.enabled
+                            + " scope=" + probe.scope
+                            + " users=" + probe.users);
             return probe;
-        } catch (Throwable ignored) {
+        } catch (Throwable throwable) {
+            android.util.Log.w("WeChatGlassPrereq",
+                    "scope db read failed path=" + sourcePath, throwable);
             probe.checked = false;
             probe.enabled = false;
             probe.scope = false;
@@ -195,16 +248,21 @@ final class PrerequisiteGuard {
             return probe;
         }
         String modules = ConflictGuard.su(lspctl + " module list");
-        if (modules == null || modules.contains("developer commands are only allowed")
-                || modules.trim().isEmpty()) {
+        if (modules == null || modules.trim().isEmpty()
+                || modules.contains("developer commands are only allowed")) {
             return probe;
         }
-        probe.checked = true;
         TreeSet<Integer> users = new TreeSet<>();
+        boolean sawRow = false;
         for (String line : modules.split("\n")) {
             String[] columns = line.trim().split("\\s+");
-            if (columns.length < 3 || !"enabled".equals(columns[0])
-                    || !MODULE.equals(columns[2])) {
+            if (columns.length < 3) {
+                continue;
+            }
+            if ("enabled".equals(columns[0]) || "disabled".equals(columns[0])) {
+                sawRow = true;
+            }
+            if (!"enabled".equals(columns[0]) || !MODULE.equals(columns[2])) {
                 continue;
             }
             int user = parseInt(columns[1]);
@@ -212,7 +270,19 @@ final class PrerequisiteGuard {
                 users.add(user);
             }
         }
+        if (!sawRow) {
+            // Error text, an unsupported lspctl format or a changed command
+            // output must not be reported as "module not enabled".
+            android.util.Log.w("WeChatGlassPrereq",
+                    "unrecognized lspctl module output path=" + lspctl);
+            return probe;
+        }
+        probe.checked = true;
         probe.enabled = !users.isEmpty();
+        android.util.Log.i("WeChatGlassPrereq",
+                "lspctl module rows path=" + lspctl
+                        + " enabled=" + probe.enabled
+                        + " users=" + (users.isEmpty() ? "" : users.toString()));
         if (!probe.enabled) {
             return probe;
         }

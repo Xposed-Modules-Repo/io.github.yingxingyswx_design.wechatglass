@@ -28,6 +28,7 @@ final class DebugModulePageView extends LinearLayout {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final M3Switch modeSwitch;
+    private final M3Switch cliSwitch;
     private final M3Switch verboseSwitch;
     private final TextView[] durationChips = new TextView[DURATIONS.length];
     private final Button captureButton;
@@ -45,6 +46,9 @@ final class DebugModulePageView extends LinearLayout {
         if (!debugEnabled && DebugConfig.moduleVerbose(context)) {
             prefs.edit().putBoolean(DebugConfig.KEY_DEBUG_VERBOSE, false).commit();
         }
+        if (!debugEnabled && DebugConfig.moduleCliEnabled(context)) {
+            prefs.edit().putBoolean(DebugConfig.KEY_DEBUG_MODULE_CLI, false).commit();
+        }
         setOrientation(VERTICAL);
         setBackground(null);
 
@@ -60,6 +64,13 @@ final class DebugModulePageView extends LinearLayout {
         addSwitchRow(card, "启用模块调试模式",
                 "默认关闭；开启后可采集模块 App 日志与模块详细日志。", modeSwitch);
         modeSwitch.setOnClickListener(v -> onModeClicked());
+
+        cliSwitch = new M3Switch(context);
+        cliSwitch.setCheckedNoAnim(DebugConfig.moduleCliEnabled(context));
+        addSwitchRow(card, "模块CLI调试接口",
+                "默认关闭；需先开启模块调试模式。开启后可通过 adb / PC 命令接口调用模块 App 调试功能。",
+                cliSwitch);
+        cliSwitch.setOnClickListener(v -> onCliSwitchClicked());
 
         verboseSwitch = new M3Switch(context);
         verboseSwitch.setCheckedNoAnim(DebugConfig.moduleVerbose(context));
@@ -100,10 +111,12 @@ final class DebugModulePageView extends LinearLayout {
         if (modeSwitch.isChecked()) {
             modeSwitch.setCheckedNoAnim(false);
             debugEnabled = false;
+            cliSwitch.setCheckedNoAnim(false);
             verboseSwitch.setCheckedNoAnim(false);
             prefs.edit()
                     .putBoolean(DebugConfig.KEY_DEBUG_MODULE_MODE, false)
                     .putBoolean(DebugConfig.KEY_DEBUG_VERBOSE, false)
+                    .putBoolean(DebugConfig.KEY_DEBUG_MODULE_CLI, false)
                     .commit();
             DebugConfig.sendDebugConfig(getContext());
             updateEnabled();
@@ -114,6 +127,17 @@ final class DebugModulePageView extends LinearLayout {
         prefs.edit().putBoolean(DebugConfig.KEY_DEBUG_MODULE_MODE, true).commit();
         DebugConfig.sendDebugConfig(getContext());
         updateEnabled();
+    }
+
+    private void onCliSwitchClicked() {
+        if (!debugEnabled) {
+            cliSwitch.setCheckedNoAnim(false);
+            toast("请先开启模块调试模式");
+            return;
+        }
+        boolean on = !cliSwitch.isChecked();
+        cliSwitch.setCheckedNoAnim(on);
+        prefs.edit().putBoolean(DebugConfig.KEY_DEBUG_MODULE_CLI, on).commit();
     }
 
     private void addDurationRow(LinearLayout parent) {
@@ -243,6 +267,7 @@ final class DebugModulePageView extends LinearLayout {
 
     private void updateEnabled() {
         boolean enabled = debugEnabled;
+        applyGated(cliSwitch, enabled);
         applyGated(verboseSwitch, enabled);
         for (TextView chip : durationChips) {
             if (chip != null) {
