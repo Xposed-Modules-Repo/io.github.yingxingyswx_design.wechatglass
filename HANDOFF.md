@@ -78,7 +78,7 @@
 - Xposed 仓库：`146-1.4.6`，APK
   - 这是 Xposed 仓按 `versionCode-versionName` 规范生成的标签
   - 发布形态为正式版，更新属性为 **不可跳过更新**
-  - Release 正文末尾包含 `此次更新不可跳过`，更新检查同时兼容旧标记 `此更新不可跳过`
+  - Release 正文末尾包含 `此更新不可跳过`
 - 防撤回风险说明沿用：`增加了防撤回功能，本地自建，未长时间测试确认几乎不封号`
 - **旧版 Release 在三个仓库都保留，不要删除。**
 
@@ -167,7 +167,7 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
 - `UpdateChecker.java`
   - GitHub Release 更新检查
   - 最新版本 Toast、可跳过更新 Toast、不可跳过弹窗
-  - 强制标记：Release 正文包含 `此次更新不可跳过`（同时兼容旧标记 `此更新不可跳过`）
+  - 强制标记：Release 正文包含 `此更新不可跳过`
 
 ### 自建页面
 
@@ -235,7 +235,7 @@ $env:GRADLE_USER_HOME = 'C:\dev-dependency\gradle-home'
   - 最新版 Toast：`此版本已经是最新版本`
   - 可跳过版 Toast：`发现新版本，可前往“关于”点击“下载最新包”更新`
   - 强制版本：标题 `此更新修复恶性bug，不可跳过`，仅一个 `下载最新包` 按钮，不可关闭
-  - Release 正文末尾必须带 `此次更新不可跳过`（更新检查兼容旧标记 `此更新不可跳过`）
+  - Release 正文末尾必须带 `此更新不可跳过`
 - 下载改为 release APK 直链、公共下载目录、浏览器下载页。
 - 项目路径迁移到 `C:\codes\projects\wechat_NewUI_kairu`；备份仓迁移到 `C:\git\wechat_NewUI_kairu`。
 
